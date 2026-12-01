@@ -1,7 +1,7 @@
 # Progress
 
 ## Current focus
-Rebuilding after the 2026-11-26 Windows reinstall (new motherboard + R9700). Then: run the 30B model on the R9700 and build the agent console.
+**Agent console** ([console/](../console/README.md)): phase 1 (terminal chat with tools and web search) works. Next: outreach tracking.
 
 ## Done
 - **2026-11-26**: New motherboard (ASUS ProArt X870E-CREATOR WIFI) and **Radeon AI PRO R9700 installed**. Windows reinstalled, so all tools and chat history on C: were lost.
@@ -33,24 +33,28 @@ Rebuilding after the 2026-11-26 Windows reinstall (new motherboard + R9700). The
 
 - **2026-11-26**: **First clipper run on the R9700 with `qwen3.5:27b`** (dense, 17 GB, now the default in `config.yaml`; 9B kept as fallback). Source: *Russell Peters | Blocks Podcast w/ Neal Brennan* (58 min, CC BY on Neal Brennan's channel, `cxyowd71_Qw`). 10 clips in 12m 08s total, including the one-time Whisper download. 27B ran 100% on the R9700 (ROCm0); about 17 s per 5-min transcript chunk. Rendering took 32 s on the 5070. Auto layout chose `crop`.
 - **2026-11-26**: User feedback: clips cut off mid-thought. Cause: transcript lines are about 1.3 s and nearly all end in a period, so "end of a sentence" isn't "end of the thought". Fix: `snap_to_pauses` in `pick_moments.py` moves the end to a statement followed by a pause of at least 0.5 s (questions don't count) and the start back up to 8 s to the beginning of the thought. `max_seconds` raised from 60 to 90, and the prompt asks for setup plus a finished payoff. Re-run: 10 clips, 25–54 s, 9 of 10 end at a real pause (#4 still ends with a 0.1 s gap). Old clips kept in `clips-v1/`. Ranking with thinking took 261 s of the 8m 42s.
+- **2026-11-30**: yt-dlp warning fixed: reinstalled as `yt-dlp[default]`, which bundles the challenge-solver script (`yt-dlp-ejs`) that deno needs.
+- **2026-11-30**: **Agent console, phase 1** (`console/`, `uv run korvellan`). `qwen3.5:27b` with Ollama tool calling. Tools: `query_leads`, `find_local_businesses`, `find_creators`*, `make_clips`*, `list_clips`, `open_folder`, `web_search`, `read_page` (*asks first). D:/F: blocked and `open_folder` limited to the project, both in code. No delete tools. Web search: the model decides from the tool descriptions and the system prompt (local data first, web for things that change), every search is shown, capped at 5 per question, and answers end with Sources. Backend `ddgs` (free; engines fail at random, so it tries Bing → Yahoo → Google → DuckDuckGo → Brave); SearXNG on the TrueNAS server is one config line once it's up. Added `truststore` (uv's Python didn't trust Windows' HTTPS certificates). Tested: leads + website check in 35 s; automatic web search with sources; declining a job. Weakness: it can still overstate a single source (called one vendor's blog post "what most Twin Cities salons use").
 
 ## Feedback so far
 - Test video: timestamps were decent, but the source itself is low-energy. Need a livelier Creative Commons podcast/interview.
 - No caption censoring for now (user's call).
 
 ## Next
-1. ~~Test on a livelier Creative Commons podcast/interview~~ (done 2026-11-26, see below). User to review the clips.
-2. ~~Install deno~~ (installed 2026-11-26), **but yt-dlp still warns** "n challenge solving failed ... ensure you have a supported JavaScript runtime". The download worked; some formats may be missing. Investigate.
-3. Later: speaker-following crop for group shows (crop onto whoever is talking).
-4. Later: loudness detection to catch non-verbal moments (screams, big plays) in gaming content.
-5. Later: optional caption censoring.
+1. **Console phase 2: outreach tracking.** Contacted / replied / follow-up dates in a small local database (not the CSV, since Excel locks open files), with export to Excel and a one-time import of notes from Excel.
+2. Console phase 3: background jobs with progress (the 5070 and R9700 working on different videos at once). Phase 4: local web UI with clip previews.
+3. SearXNG on the TrueNAS server → set `search.backend: searxng` in `console/config.yaml`.
+4. Clipper: re-run on new source material for user review (old test clips deleted 2026-11-30).
+5. Later: speaker-following crop for group shows (crop onto whoever is talking).
+6. Later: loudness detection to catch non-verbal moments (screams, big plays) in gaming content.
+7. Later: optional caption censoring.
 
 ## Waiting on
 - **Radeon AI PRO R9700**: installed 2026-11-26. Remaining:
   1. ~~AMD driver, verify detection~~ (done: Ollama sees it via ROCm).
   - Partly done: `qwen3.5:27b` pulled, set in `config.yaml`, and confirmed running fully on the R9700. The NVIDIA card is not hidden from Ollama yet (not needed so far, since the 27B fits on the R9700 alone).
   2. Ollama on the R9700 only (hide the NVIDIA card from it); pull a ~30B model; switch `llm.model` in `video-pipeline/config.yaml`; compare picks against the 9B model.
-  3. **Build the agent console** (`console/`, approved for after the install): chat in plain English, local LLM calls the existing tools (creators, search, download, clipper, open folder, outreach drafts). Include **lead tools**: query `local_prospects.csv` / `creator_prospects.csv` ("salons in Edina with a phone"), draft pitches, and track outreach (contacted / replied / follow-up dates) in a small local database (not the CSV, since Excel locks open files), with export to Excel and a one-time import of any notes the user added in Excel. Phases: terminal chat → background jobs + progress → local web UI with clip previews. Tools allowlisted, no deletes, D: and F: blocked in code, confirm before long jobs.
+  3. ~~**Build the agent console**~~ (phase 1 done 2026-11-30; remaining phases are under Next) (`console/`, approved for after the install): chat in plain English, local LLM calls the existing tools (creators, search, download, clipper, open folder, outreach drafts). Include **lead tools**: query `local_prospects.csv` / `creator_prospects.csv` ("salons in Edina with a phone"), draft pitches, and track outreach (contacted / replied / follow-up dates) in a small local database (not the CSV, since Excel locks open files), with export to Excel and a one-time import of any notes the user added in Excel. Phases: terminal chat → background jobs + progress → local web UI with clip previews. Tools allowlisted, no deletes, D: and F: blocked in code, confirm before long jobs.
 
 ## Known issues
 - **prospect-finder `search`**: OpenStreetMap is incomplete for trades (e.g. only 29 plumbers in the metro) and "no website" often means "not listed". If trade leads matter, consider Google Places API (paid). The `twin-cities` region is a rectangle, so it includes a few towns just outside the 7 counties (e.g. Big Lake, Buffalo, Monticello).

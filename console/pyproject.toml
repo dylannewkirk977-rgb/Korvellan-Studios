@@ -1,0 +1,20 @@
+[project]
+name = "korvellan-console"
+version = "0.1.0"
+description = "Korvellan Studios agent console: chat in plain English, a local LLM runs the studio's tools"
+authors = [
+    { name = "Korvellan Studios" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "ddgs>=9.0",
+    "pyyaml>=6.0.4",
+    "truststore>=0.10",
+]
+
+[project.scripts]
+korvellan = "korvellan_console:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

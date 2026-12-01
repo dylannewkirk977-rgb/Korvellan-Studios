@@ -1,0 +1,25 @@
+# Korvellan Studios agent console settings.
+# Model names and endpoints live here (not in code) so they can move between GPUs/machines.
+
+llm:
+  base_url: http://localhost:11434   # Ollama (native API)
+  model: qwen3.5:27b                 # runs on the R9700
+  context_tokens: 32768              # room for web pages and lead lists
+  think: false                       # true = reasons before each step (slower, sometimes smarter)
+  temperature: 0.4
+  timeout_seconds: 600
+  max_tool_steps: 12                 # tool calls allowed per question before it stops
+
+search:
+  backend: ddgs                      # ddgs = free metasearch library (no key) | searxng = self-hosted
+  ddgs_engines: [bing, yahoo, google, duckduckgo, brave]   # tried in order until one returns results
+  searxng_url: http://truenas.local:8080   # used only when backend is searxng (LAN only)
+  max_results: 5
+  max_searches_per_question: 5
+  max_page_chars: 8000               # how much of a web page the model reads
+
+# Folders, relative to the repo root (the folder above console/).
+# Never point these at the D: or F: drives.
+paths:
+  prospect_finder: prospect-finder
+  video_pipeline: video-pipeline
