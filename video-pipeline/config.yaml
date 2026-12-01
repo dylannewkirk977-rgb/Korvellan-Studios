@@ -18,7 +18,7 @@ transcribe:
 
 llm:
   base_url: http://localhost:11434   # Ollama (native API)
-  model: qwen3.5:9b
+  model: qwen3.5:27b     # dense 27B on the R9700 (17 GB); qwen3.5:9b = smaller fallback
   context_tokens: 16384   # how much text the model can read per request
   think: false            # true = model reasons before answering (slower, sometimes better)
   temperature: 0.3        # lower = more consistent picks
@@ -26,7 +26,9 @@ llm:
 
 clipper:
   min_seconds: 20         # shortest clip
-  max_seconds: 60         # longest clip
+  max_seconds: 90         # longest clip (room for a story's setup and payoff)
+  end_pause_seconds: 0.5  # clips start/end at a pause at least this long, so nobody is cut off mid-thought
+  max_lead_in_seconds: 8  # how far back the start may move to catch the beginning of the thought
   max_clips: 10           # how many clips to keep per video
   min_score: 6            # drop clips the AI scores below this (1-10)
   chunk_minutes: 5        # transcript is read in pieces this long

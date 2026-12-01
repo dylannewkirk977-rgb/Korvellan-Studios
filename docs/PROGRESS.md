@@ -31,13 +31,16 @@ Rebuilding after the 2026-11-26 Windows reinstall (new motherboard + R9700). The
 
 - **2026-11-21**: Local search now covers the **Twin Cities metro** (7 counties, default) or specific cities, and runs on a **local copy of Minnesota's OpenStreetMap data** (`update-map`; 41k businesses indexed, searches in <1 s, offline). The public OSM servers were at capacity all day, so this replaced them. Installed `osmium`. Coverage: thin for trades (29 plumbers metro-wide), good for storefronts (303 dentists, 867 salons).
 
+- **2026-11-26**: **First clipper run on the R9700 with `qwen3.5:27b`** (dense, 17 GB, now the default in `config.yaml`; 9B kept as fallback). Source: *Russell Peters | Blocks Podcast w/ Neal Brennan* (58 min, CC BY on Neal Brennan's channel, `cxyowd71_Qw`). 10 clips in 12m 08s total, including the one-time Whisper download. 27B ran 100% on the R9700 (ROCm0); about 17 s per 5-min transcript chunk. Rendering took 32 s on the 5070. Auto layout chose `crop`.
+- **2026-11-26**: User feedback: clips cut off mid-thought. Cause: transcript lines are about 1.3 s and nearly all end in a period, so "end of a sentence" isn't "end of the thought". Fix: `snap_to_pauses` in `pick_moments.py` moves the end to a statement followed by a pause of at least 0.5 s (questions don't count) and the start back up to 8 s to the beginning of the thought. `max_seconds` raised from 60 to 90, and the prompt asks for setup plus a finished payoff. Re-run: 10 clips, 25–54 s, 9 of 10 end at a real pause (#4 still ends with a 0.1 s gap). Old clips kept in `clips-v1/`. Ranking with thinking took 261 s of the 8m 42s.
+
 ## Feedback so far
 - Test video: timestamps were decent, but the source itself is low-energy. Need a livelier Creative Commons podcast/interview.
 - No caption censoring for now (user's call).
 
 ## Next
-1. Test on a livelier Creative Commons podcast/interview.
-2. ~~Install deno~~ (installed 2026-11-26); confirm yt-dlp no longer warns about a missing JavaScript runtime.
+1. ~~Test on a livelier Creative Commons podcast/interview~~ (done 2026-11-26, see below). User to review the clips.
+2. ~~Install deno~~ (installed 2026-11-26), **but yt-dlp still warns** "n challenge solving failed ... ensure you have a supported JavaScript runtime". The download worked; some formats may be missing. Investigate.
 3. Later: speaker-following crop for group shows (crop onto whoever is talking).
 4. Later: loudness detection to catch non-verbal moments (screams, big plays) in gaming content.
 5. Later: optional caption censoring.
@@ -45,6 +48,7 @@ Rebuilding after the 2026-11-26 Windows reinstall (new motherboard + R9700). The
 ## Waiting on
 - **Radeon AI PRO R9700**: installed 2026-11-26. Remaining:
   1. ~~AMD driver, verify detection~~ (done: Ollama sees it via ROCm).
+  - Partly done: `qwen3.5:27b` pulled, set in `config.yaml`, and confirmed running fully on the R9700. The NVIDIA card is not hidden from Ollama yet (not needed so far, since the 27B fits on the R9700 alone).
   2. Ollama on the R9700 only (hide the NVIDIA card from it); pull a ~30B model; switch `llm.model` in `video-pipeline/config.yaml`; compare picks against the 9B model.
   3. **Build the agent console** (`console/`, approved for after the install): chat in plain English, local LLM calls the existing tools (creators, search, download, clipper, open folder, outreach drafts). Include **lead tools**: query `local_prospects.csv` / `creator_prospects.csv` ("salons in Edina with a phone"), draft pitches, and track outreach (contacted / replied / follow-up dates) in a small local database (not the CSV, since Excel locks open files), with export to Excel and a one-time import of any notes the user added in Excel. Phases: terminal chat → background jobs + progress → local web UI with clip previews. Tools allowlisted, no deletes, D: and F: blocked in code, confirm before long jobs.
 
