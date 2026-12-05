@@ -8,9 +8,11 @@ Rules enforced here in code (not left to the model):
 import csv
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -112,9 +114,12 @@ def check_path(p: str | Path) -> Path:
     return path
 
 
-def run_command(ctx: Context, cmd: list[str], cwd: Path) -> tuple[int, str]:
-    """Run a command, showing its output live; return (exit code, last lines of output)."""
+def run_command(ctx: Context, cmd: list[str], cwd: Path, on_line=None) -> tuple[int, str]:
+    """Run a command, showing its output live; return (exit code, last lines of output).
+
+    on_line(line) also sees every line (the clipper uses it to report progress)."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    env.pop("VIRTUAL_ENV", None)  # the console's venv; the project being run uses its own (uv warns otherwise)
     tail: deque[str] = deque(maxlen=40)
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -123,6 +128,8 @@ def run_command(ctx: Context, cmd: list[str], cwd: Path) -> tuple[int, str]:
     try:
         with ctx.cancel.hook(lambda: _end_process_tree(proc)):  # Stop button ends the job
             for line in proc.stdout:
+                if on_line:
+                    on_line(line.rstrip())
                 if ctx.on_output:
                     ctx.on_output(line.rstrip("\n"))
                 else:
@@ -269,7 +276,7 @@ def find_creators(ctx: Context, niche: str, min_subs: int | None = None,
 
 def _clip_source(source: str) -> str:
     """A link passes through; a file must exist and not be on a blocked drive."""
-    if source.lower().startswith(("http://", "https://")):
+    if _is_url(source):
         return source
     p = check_path(source)
     if not p.is_file():
@@ -289,11 +296,56 @@ def _clip_source(source: str) -> str:
     confirm=lambda a: f"Run the clipper on {_clip_source(a.get('source', ''))} (takes several minutes, uses both GPUs)",
 )
 def make_clips(ctx: Context, source: str, max_clips: int | None = None) -> str:
-    cmd = ["uv", "run", "korvellan-video", "clipper", _clip_source(source)]
+    source = _clip_source(source)
+    cmd = ["uv", "run", "korvellan-video", "clipper", source]
     if max_clips:
         cmd += ["-n", str(max_clips)]
-    code, out = run_command(ctx, cmd, ctx.path("video_pipeline"))
+    job = {"id": f"{time.time_ns():x}", "source": source, "started": time.time(), "step": 0, "total": 0,
+           "stage": "Starting", "detail": "", "rendered": [],
+           "video": None if _is_url(source) else Path(source).stem}
+    with _jobs_lock:
+        CLIP_JOBS[job["id"]] = job
+    try:
+        code, out = run_command(ctx, cmd, ctx.path("video_pipeline"),
+                                on_line=lambda line: _clip_progress(job, line))
+    finally:
+        with _jobs_lock:
+            CLIP_JOBS.pop(job["id"], None)
     return f"exit code {code}\n{out}"
+
+
+# Clip jobs running in this process, for the web app's Clips page. Progress comes from the
+# clipper's own output (its "=== Step n/N: ..." banners and progress lines); nothing is guessed.
+CLIP_JOBS: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_STEP = re.compile(r"^=== Step (\d+)/(\d+): (.+?) =*$")
+_PERCENT = re.compile(r"^\s*\[\s*([\d.]+)%\]")
+_CHUNK = re.compile(r"^\s*chunk (\d+)/(\d+)")
+_RENDERED = re.compile(r"^\s*#\d+\s+\d+s -> (\S+\.mp4) ")  # printed after each clip is written
+
+
+def _is_url(source: str) -> bool:
+    return source.lower().startswith(("http://", "https://"))
+
+
+def _clip_progress(job: dict, line: str) -> None:
+    if m := _STEP.match(line):
+        job.update(step=int(m[1]), total=int(m[2]), stage=m[3], detail="")
+    elif line.startswith("Decoding audio from "):
+        job["video"] = Path(line[len("Decoding audio from "):].rstrip(".")).stem
+    elif line.startswith("Saved ") and job["stage"] == "Download":
+        job["video"] = Path(line[len("Saved "):]).stem
+    elif m := _PERCENT.match(line):
+        job["detail"] = f"{float(m[1]):.0f}%"
+    elif m := _CHUNK.match(line):
+        job["detail"] = f"part {m[1]} of {m[2]}"
+    elif m := _RENDERED.match(line):
+        job["rendered"].append(m[1])
+
+
+def clip_jobs() -> list[dict]:
+    with _jobs_lock:
+        return [dict(j, rendered=list(j["rendered"])) for j in CLIP_JOBS.values()]
 
 
 @tool(

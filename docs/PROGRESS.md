@@ -57,6 +57,12 @@
     - with the real 27B: streaming, Stop (partial answer kept), Regenerate, the refusal after logging outreach, and Run/Cancel
     - headless Edge driven over its debugging protocol: desktop, true 390 px phone, offline, waking, light theme and login, with no console errors or horizontal overflow
     - the terminal console still works
+- **2026-12-05**: **Clips page** in the web app (`#clips`): every clipped video with its clips as 9:16 cards. Each card has the title, hook, length, "why this clip" (reason, timestamps, transcript), a **Download** button and copy-title. Clips play in the page and on a phone (seeking works: the server supports range requests), and only one plays at a time. Videos load only when scrolled near.
+  - **Live progress:** a clip job started from the chat shows under "Working now" with its real step (Download → Transcribe → Pick → Render), the transcription % or picking part, how many clips are rendered, and the time so far. All of it is read from the clipper's own output; the page refreshes itself while a job runs, and the sidebar shows a dot. A clip shows up only once the clipper has said it's finished, so half-written files are never offered.
+  - **Incomplete folders** (stopped or failed runs) say what was saved and that running the same video again reuses finished steps.
+  - **Backend:** `GET /api/clips` and `GET /api/clips/file/{video}/{name}`. Both are read-only and need login; files must match the clipper's name pattern and sit directly in `video-pipeline/output/<video>/clips/`, so paths can't escape. `make_clips` now records its progress (`tools.CLIP_JOBS`).
+  - **Tested:** on a fake output folder (done, rendering, empty, and two fake running jobs) and on the real output from the first web-app clip job ("The Hangover was more real than you know": 8 clips, all load). Desktop, 390 px phone, light theme and the empty state; play and pause behavior; path-escape attempts give 404. No console errors.
+  - Also: commands the console runs no longer inherit its `VIRTUAL_ENV`, so uv's warning about it is gone from the clipper output.
 
 ## Feedback so far
 - Test video: timestamps were decent, but the source itself is low-energy. Need a livelier Creative Commons podcast/interview.
@@ -64,7 +70,7 @@
 
 ## Next
 1. Wake-on-LAN test once the server is running. The workstation stays on Wi-Fi for the internet and is cabled to the server over Ethernet; the links show "disconnected" only because the server is off. Both Ethernet MACs are in `console/config.local.yaml`. Test waking from sleep and from shutdown (that decides whether Fast Startup goes off). The server needs to reach Ollama on the workstation over that cable: work out the addressing (if it's a direct cable, both ends need static IPs), and NordVPN's "Invisibility on LAN" (already turned off, 2026-12-05).
-2. Workstation worker for clip jobs (background, with progress), then a clip library with previews, then deploy to TrueNAS (login is done).
+2. Workstation worker for clip jobs (in the background, so a chat isn't tied up while it runs; the Clips page already shows progress and previews), then deploy to TrueNAS (login is done).
 3. SearXNG on the TrueNAS server → set `search.backend: searxng` in `console/config.yaml`.
 4. Clipper: re-run on new source material for user review (old test clips deleted 2026-11-30).
 5. Later: speaker-following crop for group shows (crop onto whoever is talking).

@@ -15,7 +15,8 @@ import re
 import socket
 import threading
 import urllib.request
-from datetime import date
+import time
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -410,6 +411,7 @@ def status():
             "loaded": [_loaded_model(m) for m in (loaded or {}).get("models", [])],
         },
         "generating": generating,   # replies being written right now (all chats)
+        "clip_jobs": len(tools.clip_jobs()),
         "model": cfg["llm"]["model"],
         "search": cfg["search"]["backend"],
         "login": auth.load(auth_file()) is not None,
@@ -450,6 +452,105 @@ def wake():
     except (OSError, ValueError) as e:
         raise HTTPException(500, f"Couldn't send the wake signal: {e}")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Clips: what the clipper made, to watch and download (works without the
+# workstation once the files exist). Read-only: nothing here changes or deletes files.
+# ---------------------------------------------------------------------------
+
+CLIP_FILE = re.compile(r"\d{2,}-[a-z0-9-]+\.mp4")
+
+
+def clips_dir() -> Path:
+    return _ctx().path("video_pipeline") / "output"
+
+
+def _video_folder(video: str) -> Path:
+    """A folder directly inside the clipper's output, by name (never a path from the request)."""
+    root = clips_dir()
+    folder = (root / video).resolve()
+    if not video or folder.parent != root or not folder.is_dir():
+        raise HTTPException(404)
+    return folder
+
+
+def _video_entry(folder: Path, job: dict | None) -> dict:
+    clips_json, clip_dir = folder / "clips.json", folder / "clips"
+    files = {p.name: p for p in clip_dir.glob("*.mp4")} if clip_dir.is_dir() else {}
+    data = {}
+    if clips_json.is_file():
+        try:
+            data = json.loads(clips_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    clips = []
+    for c in data.get("clips", []):
+        prefix = f"{int(c.get('rank', 0)):02d}-"
+        name = next((n for n in sorted(files) if n.startswith(prefix)), None)
+        stat = files[name].stat() if name else None
+        if job is not None:   # mid-job, a file is ready once the clipper has said it finished it
+            ready = bool(name) and name in job["rendered"]
+        else:
+            ready = bool(stat) and stat.st_size > 0
+        clips.append({
+            "rank": c.get("rank"), "title": c.get("title", ""), "hook": c.get("hook", ""),
+            "reason": c.get("reason", ""), "text": c.get("text", ""),
+            "start": c.get("start"), "end": c.get("end"), "duration": c.get("duration"),
+            "file": name if ready else None,
+            "size_mb": round(stat.st_size / 1e6, 1) if ready and stat else None,
+            "version": stat.st_mtime_ns if ready and stat else None,
+        })
+    rendered = sum(1 for c in clips if c["file"])
+    if job is not None:
+        state = "working"
+    elif clips and rendered == len(clips):
+        state = "done"
+    else:
+        state = "unfinished"   # stopped or failed partway; running the clipper again reuses what's saved
+    return {
+        "video": folder.name,
+        "state": state,
+        "has_transcript": (folder / "transcript.json").is_file(),
+        "picked": len(clips),
+        "rendered": rendered,
+        "created": data.get("created"),
+        "model": data.get("model"),
+        "source_file": Path(data["source"]).name if data.get("source") else None,
+        "updated": datetime.fromtimestamp(folder.stat().st_mtime).isoformat(timespec="seconds"),
+        "clips": clips,
+    }
+
+
+@app.get("/api/clips")
+def clips_list():
+    root = clips_dir()
+    jobs = tools.clip_jobs()
+    by_video = {j["video"]: j for j in jobs if j.get("video")}
+    folders = [p for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
+    videos = [_video_entry(f, by_video.get(f.name))
+              for f in sorted(folders, key=lambda p: p.stat().st_mtime, reverse=True)]
+    now = time.time()
+    return {
+        "jobs": [{"id": j["id"], "video": j["video"], "source": j["source"], "step": j["step"],
+                  "total": j["total"], "stage": j["stage"], "detail": j["detail"],
+                  "rendered": len(j["rendered"]), "seconds": round(now - j["started"])} for j in jobs],
+        "videos": videos,
+    }
+
+
+@app.get("/api/clips/file/{video}/{name}")
+def clip_file(video: str, name: str, download: bool = False):
+    if not CLIP_FILE.fullmatch(name):
+        raise HTTPException(404)
+    path = _video_folder(video) / "clips" / name
+    if not path.is_file():
+        raise HTTPException(404)
+    # Range requests (seeking, iPhone playback) are handled by FileResponse.
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if download:
+        return FileResponse(path, media_type="video/mp4", filename=name, headers=headers)
+    return FileResponse(path, media_type="video/mp4", headers=headers)
 
 
 # ---------------------------------------------------------------------------

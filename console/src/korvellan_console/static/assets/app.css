@@ -710,3 +710,74 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .confirm-body h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
 .confirm-body p { margin: 0; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px 18px; }
+
+/* -------------------------------------------------------------------- clips */
+.busy-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s ease-in-out infinite; flex: none; }
+@media (min-width: 900px) { .app[data-collapsed] .nav-item .busy-dot { position: absolute; top: 6px; right: 6px; } }
+
+.clip-jobs { margin-bottom: 20px; }
+.clip-jobs .panel-head .n { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-jobs .panel-head .spin { color: var(--accent); }
+.job { display: flex; align-items: center; gap: 16px; padding: 11px 14px; }
+.job + .job { border-top: 1px solid var(--line); }
+.job-main { flex: 1; min-width: 0; }
+.job .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job .sub { color: var(--text-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.job-steps { display: flex; gap: 3px; flex: none; }
+.job-steps span { width: 26px; height: 4px; border-radius: 2px; background: var(--bar-track); }
+.job-steps .done { background: var(--accent); }
+.job-steps .now { background: var(--accent); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .35; } }
+
+.clip-group + .clip-group { margin-top: 28px; }
+.cg-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.cg-title { flex: 1; min-width: 0; }
+.cg-title h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cg-meta { color: var(--text-3); font-size: 12.5px; margin-top: 1px; }
+.cg-meta .mono { font-size: 11.5px; }
+.cg-note { margin: 6px 0 0; color: var(--text-2); font-size: 12.5px; }
+.cg-head .pill { margin-top: 1px; }
+
+.clip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 14px; }
+.clip-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg-1); overflow: hidden; }
+.clip-media { position: relative; aspect-ratio: 9 / 16; background: #000; }
+.clip-media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.clip-play {
+  position: absolute; inset: 0; display: grid; place-items: center; border: 0; padding: 0;
+  background: linear-gradient(to bottom, transparent 55%, rgba(0, 0, 0, .35)); color: #fff;
+}
+.clip-play .i { width: 46px; height: 46px; padding: 13px 11px 13px 15px; border-radius: 50%; background: rgba(9, 9, 11, .62); backdrop-filter: blur(6px); fill: currentColor; transition: transform .15s var(--ease), background .15s; }
+.clip-play:hover .i { transform: scale(1.06); background: var(--accent); color: var(--accent-fg); }
+.clip-card.playing .clip-play, .clip-card.playing .clip-badge { display: none; }
+.clip-badge {
+  position: absolute; top: 8px; left: 8px; height: 20px; padding: 0 6px; border-radius: 5px;
+  background: rgba(9, 9, 11, .66); color: #fff; font-size: 11.5px; font-weight: 500; line-height: 20px;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.clip-badge.dur { left: auto; right: 8px; }
+.clip-wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: var(--bg-2); color: var(--text-3); font-size: 12.5px; }
+.clip-wait .i { width: 22px; height: 22px; }
+.clip-body { display: flex; flex-direction: column; gap: 6px; flex: 1; padding: 11px 12px 10px; min-width: 0; }
+.clip-title { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.clip-hook { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-more { font-size: 12.5px; color: var(--text-2); }
+.clip-more summary { cursor: pointer; color: var(--text-3); width: fit-content; list-style: none; }
+.clip-more summary::-webkit-details-marker { display: none; }
+.clip-more summary::before { content: "▸ "; }
+.clip-more[open] summary::before { content: "▾ "; }
+.clip-more summary:hover { color: var(--text); }
+.clip-more p { margin: 6px 0 0; }
+.clip-more blockquote { margin: 8px 0 0; padding: 6px 9px; max-height: 140px; overflow: auto; border-left: 2px solid var(--line-3); background: var(--bg-2); border-radius: 0 6px 6px 0; color: var(--text-2); }
+.clip-actions { display: flex; align-items: center; gap: 4px; margin-top: auto; padding-top: 4px; }
+.clip-actions .btn { margin-right: auto; }
+.clip-actions .icon-btn:only-child { margin-left: auto; }
+
+@media (max-width: 640px) {
+  .clip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .clip-body { padding: 9px 10px 8px; }
+  .clip-hook { -webkit-line-clamp: 2; }
+  .job { flex-direction: column; align-items: stretch; gap: 8px; }
+  .job-steps span { flex: 1; }
+  .clip-jobs .panel-head .n { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .busy-dot, .job-steps .now { animation: none; } }

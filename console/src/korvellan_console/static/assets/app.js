@@ -230,6 +230,8 @@ function renderStatus() {
   $("#sb-ws-name").textContent = name;
   $("#sb-ws-sub").textContent = ws?.online ? `${st.short} · ${S.pick || s.model}` : st.text;
   $$("[data-due]").forEach(b => b.textContent = s?.follow_ups_due || "");
+  $$("[data-clip-busy]").forEach(d => d.hidden = !s?.clip_jobs);
+  if (s?.clip_jobs && S.view === "clips" && !clipTimer) loadClips();   // a job started elsewhere
   $("#sb-account-sub").textContent = s ? (s.login ? "Signed in on this device" : "Local access, no login") : "This device";
   renderOffline();
   renderModelButton();
@@ -333,7 +335,7 @@ $("#status-chip").addEventListener("click", e => openSystem(e.currentTarget, { a
 $("#sb-system").addEventListener("click", e => openSystem(e.currentTarget, { side: "above" }));
 
 /* ============================================================ navigation & sidebar */
-const VIEWS = { today: "Today", chat: "Chat", outreach: "Outreach", leads: "Leads" };
+const VIEWS = { today: "Today", chat: "Chat", outreach: "Outreach", leads: "Leads", clips: "Clips" };
 
 function show(view) {
   if (!VIEWS[view]) view = "today";
@@ -349,6 +351,7 @@ function show(view) {
   if (view === "today") loadToday();
   if (view === "outreach") loadOutreach();
   if (view === "leads") loadLeads();
+  if (view === "clips") loadClips(); else { clearTimeout(clipTimer); clipTimer = null; $$("#c-videos video").forEach(v => v.pause()); }
   if (view === "chat") { measureDock(); scrollToEnd(); if (!touch.matches) setTimeout(() => input.focus(), 30); }
 }
 $$(".nav-item").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
@@ -365,8 +368,12 @@ function renderTopbar() {
     outreach: `<a class="btn btn-ghost" href="/api/outreach/export" title="Download an Excel file">${icon("download")}<span class="lbl">Export</span></a>
                <button class="btn btn-primary" data-log>${icon("plus")}<span class="lbl">Log contact</span></button>`,
     leads: "",
+    clips: `<button class="btn btn-ghost" data-refresh title="Check for new clips">${icon("refresh-cw")}<span class="lbl">Refresh</span></button>
+            <button class="btn btn-primary" data-newclip title="Start a chat to clip a video">${icon("scissors")}<span class="lbl">Make clips</span></button>`,
   }[v];
   $("[data-log]", acts)?.addEventListener("click", () => openLog());
+  $("[data-newclip]", acts)?.addEventListener("click", startClipChat);
+  $("[data-refresh]", acts)?.addEventListener("click", () => loadClips());
   $("[data-newchat]", acts)?.addEventListener("click", newChat);
 }
 function chatTitle() {
@@ -1188,6 +1195,154 @@ async function loadLeads() {
     const r = data.rows[b.dataset.i];
     openLog({ name: r.name || r.channel, city: r.city?.replace(/^~/, "") });
   }));
+}
+
+/* ============================================================ Clips
+   What the clipper made: watch in the page (phone too), download, copy titles. Running jobs
+   show their real step from the clipper's output; the page refreshes itself while one runs.
+   Cards are kept between refreshes (keyed by clip and file), so a playing clip isn't interrupted. */
+let clipTimer = null;
+const clipUrl = (video, file, query = "") => `/api/clips/file/${encodeURIComponent(video)}/${encodeURIComponent(file)}${query}`;
+const fmtDur = s => { s = Math.round(s || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const fmtWhen = iso => iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+const lazyVideo = "IntersectionObserver" in window ? new IntersectionObserver(entries => entries.forEach(e => {
+  if (!e.isIntersecting) return;
+  const v = e.target; v.src = v.dataset.src; lazyVideo.unobserve(v);
+}), { rootMargin: "400px" }) : null;
+
+async function loadClips() {
+  clearTimeout(clipTimer); clipTimer = null;
+  let data;
+  try { data = await api("/api/clips"); }
+  catch (e) { toast(e.message, "bad"); return; }
+  if (S.view !== "clips") return;
+  const ready = data.videos.reduce((a, v) => a + v.rendered, 0);
+  $("#subtitle").textContent = ready ? `${ready} clip${ready === 1 ? "" : "s"} from ${data.videos.filter(v => v.rendered).length} video${data.videos.filter(v => v.rendered).length === 1 ? "" : "s"}` : "";
+  renderClipJobs(data);
+  renderClipVideos(data);
+  $$("[data-clip-busy]").forEach(d => d.hidden = !data.jobs.length);
+  // While a job runs, refresh every few seconds (a hidden tab resumes via loadStatus → renderStatus).
+  if (data.jobs.length) clipTimer = setTimeout(() => { clipTimer = null; if (S.view === "clips" && !document.hidden) loadClips(); }, 4000);
+}
+
+function renderClipJobs({ jobs, videos }) {
+  const box = $("#c-jobs");
+  if (!jobs.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<section class="panel clip-jobs">
+    <div class="panel-head">${icon("loader-circle", "spin")}<span class="grow">Working now</span>
+      <span class="n">Stop a job with the Stop button in the chat that started it</span></div>
+    ${jobs.map(j => {
+      const v = videos.find(x => x.video === j.video);
+      let detail = j.detail;
+      if (j.stage === "Render clips" && v?.picked) detail = `${j.rendered} of ${v.picked} done`;
+      const steps = Array.from({ length: j.total || 1 }, (_, i) =>
+        `<span class="${i + 1 < j.step ? "done" : i + 1 === j.step ? "now" : ""}"></span>`).join("");
+      return `<div class="job">
+        <div class="job-main">
+          <div class="name">${esc(j.video || j.source)}</div>
+          <div class="sub">${j.step ? `Step ${j.step} of ${j.total} · ${esc(j.stage)}` : "Starting"}${detail ? ` · ${esc(detail)}` : ""} · ${fmtDur(j.seconds)} so far</div>
+        </div>
+        <div class="job-steps" aria-hidden="true">${steps}</div>
+      </div>`;
+    }).join("")}
+  </section>`;
+}
+
+function renderClipVideos({ jobs, videos }) {
+  const box = $("#c-videos");
+  if (!videos.length) {
+    box.innerHTML = jobs.length ? "" : `<div class="empty clip-empty"><div class="ico">${icon("clapperboard")}</div>
+      <div class="t">No clips yet</div>Ask in the chat: <span class="mono">Clip this: &lt;link&gt;</span>. Finished clips show up here.
+      <div style="margin-top:14px"><button class="btn btn-primary" data-newclip>${icon("scissors")}Make clips</button></div></div>`;
+    $("[data-newclip]", box)?.addEventListener("click", startClipChat);
+    return;
+  }
+  $(".clip-empty", box)?.remove();
+  const keep = new Map($$(".clip-group", box).map(g => [g.dataset.video, g]));
+  let prev = null;
+  for (const v of videos) {
+    let g = keep.get(v.video);
+    keep.delete(v.video);
+    if (!g) g = el(`<section class="clip-group"><header class="cg-head"></header><div class="clip-grid"></div></section>`);
+    g.dataset.video = v.video;
+    $(".cg-head", g).innerHTML = clipGroupHead(v);
+    syncClipCards($(".clip-grid", g), v);
+    if (prev ? prev.nextElementSibling !== g : box.firstElementChild !== g) prev ? prev.after(g) : box.prepend(g);
+    prev = g;
+  }
+  keep.forEach(g => g.remove());
+}
+
+function clipGroupHead(v) {
+  const meta = [fmtWhen(v.created || v.updated), v.picked ? `${v.picked} picked` : "", v.model ? `<span class="mono">${esc(v.model)}</span>` : ""].filter(Boolean).join(" · ");
+  let state = "", note = "";
+  if (v.state === "working") state = `<span class="pill accent">${icon("loader-circle", "spin")}Working</span>`;
+  else if (v.state === "unfinished") {
+    state = `<span class="pill warn">${icon("circle-alert")}Incomplete</span>`;
+    const where = v.picked ? `${v.rendered} of ${v.picked} clips rendered.`
+      : v.has_transcript ? "Transcribed; no moments picked yet." : "Nothing saved yet.";
+    note = `<p class="cg-note">${where} To finish it, ask the chat to clip the same video again; finished steps are reused.</p>`;
+  }
+  return `<div class="cg-title"><h2 title="${esc(v.video)}">${esc(v.video)}</h2><div class="cg-meta">${meta}</div>${note}</div>${state}`;
+}
+
+function syncClipCards(grid, v) {
+  const keep = new Map($$(".clip-card", grid).map(c => [c.dataset.key, c]));
+  const cards = v.clips.map(c => {
+    const key = c.file ? `${c.rank}|${c.file}|${c.version}` : `${c.rank}|-|${v.state}`;
+    const card = keep.get(key) || clipCard(v, c);
+    card.dataset.key = key;
+    keep.delete(key);
+    return card;
+  });
+  keep.forEach(c => { $("video", c)?.pause(); c.remove(); });
+  cards.forEach((c, i) => { if (grid.children[i] !== c) grid.insertBefore(c, grid.children[i] || null); });
+}
+
+function clipCard(v, c) {
+  const card = el(`<article class="clip-card">
+    <div class="clip-media">
+      ${c.file ? `<video preload="metadata" playsinline data-src="${clipUrl(v.video, c.file)}?v=${c.version}#t=0.1"></video>
+        <button class="clip-play" aria-label="Play ${esc(c.title)}">${icon("play")}</button>`
+      : `<div class="clip-wait">${v.state === "working" ? `${icon("loader-circle", "spin")}<span>Waiting to render</span>` : `${icon("film")}<span>Not rendered</span>`}</div>`}
+      <span class="clip-badge">#${c.rank}</span>
+      <span class="clip-badge dur">${fmtDur(c.duration)}</span>
+    </div>
+    <div class="clip-body">
+      <h3 class="clip-title">${esc(c.title)}</h3>
+      ${c.hook ? `<p class="clip-hook">${esc(c.hook)}</p>` : ""}
+      <details class="clip-more"><summary>Why this clip</summary>
+        ${c.reason ? `<p>${esc(c.reason)}</p>` : ""}
+        <p class="muted">${fmtDur(c.start)}–${fmtDur(c.end)} in the original${c.size_mb != null ? ` · ${c.size_mb} MB` : ""}</p>
+        ${c.text ? `<blockquote>${esc(c.text.trim())}</blockquote>` : ""}
+      </details>
+      <div class="clip-actions">
+        ${c.file ? `<a class="btn btn-sm" href="${clipUrl(v.video, c.file, "?download=1")}" download="${esc(c.file)}">${icon("download")}Download</a>` : ""}
+      </div>
+    </div>
+  </article>`);
+  $(".clip-actions", card).appendChild(copyButton(() => c.title, "Copy title"));
+  const video = $("video", card);
+  if (video) {
+    lazyVideo ? lazyVideo.observe(video) : (video.src = video.dataset.src);
+    $(".clip-play", card).addEventListener("click", () => {
+      $$("#c-videos video").forEach(x => x !== video && x.pause());
+      if (!video.src) video.src = video.dataset.src;
+      video.controls = true;
+      card.classList.add("playing");
+      video.play().catch(() => {});
+    });
+    video.addEventListener("play", () => $$("#c-videos video").forEach(x => x !== video && x.pause()));
+  }
+  return card;
+}
+
+function startClipChat() {
+  show("chat");
+  input.value = "Clip this: ";
+  autosize(); updateSend();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
 /* ============================================================ contacts: sheets & forms */

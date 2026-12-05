@@ -45,6 +45,7 @@
       <button class="nav-item" data-view="chat" title="Chat"><svg class="i"><use href="#i-message-square"/></svg><span class="lbl">Chat</span></button>
       <button class="nav-item" data-view="outreach" title="Outreach"><svg class="i"><use href="#i-contact"/></svg><span class="lbl">Outreach</span></button>
       <button class="nav-item" data-view="leads" title="Leads"><svg class="i"><use href="#i-target"/></svg><span class="lbl">Leads</span></button>
+      <button class="nav-item" data-view="clips" title="Clips"><svg class="i"><use href="#i-clapperboard"/></svg><span class="lbl">Clips</span><span class="busy-dot" data-clip-busy hidden title="A clip job is running"></span></button>
     </nav>
 
     <section class="sb-section" aria-label="Chats">
@@ -190,6 +191,14 @@
         <div class="table-wrap">
           <table class="data"><thead id="l-head"></thead><tbody id="l-body"></tbody></table>
         </div>
+      </div>
+    </section>
+
+    <!-- CLIPS -->
+    <section class="view" id="view-clips" hidden>
+      <div class="page">
+        <div id="c-jobs"></div>
+        <div id="c-videos"></div>
       </div>
     </section>
   </main>

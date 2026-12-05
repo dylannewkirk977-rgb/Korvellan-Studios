@@ -17,8 +17,15 @@ uv run korvellan        # terminal version
 | **Chat** | The AI assistant. Answers stream in as they're written; tool steps (searches, pages read, data changes) collect in a collapsible activity panel; long jobs ask first with Run/Cancel | **Yes** to chat (the AI runs there). Reading old chats doesn't need it |
 | **Outreach** | Every tracked lead: search, filter by status (with counts), and open one to see its history, change its status or follow-up, add notes, or log contact. Export to Excel | No |
 | **Leads** | Filter all saved leads (industry, city, has phone/email/website, clip opportunity). "Log" on a row starts tracking it | No |
+| **Clips** | Every clipped video and its clips: play them in the page (phone too), download, copy titles, and see why each was picked. Clip jobs show their live progress here | Only to make new clips |
 
-**Layout:** a sidebar with the pages, **New chat**, and your saved chats (grouped by day, searchable). It collapses to an icon rail on a computer and slides in from the ☰ button on a phone. At the bottom: the workstation's status and **Settings** (theme, keyboard shortcuts, log out). The page works on a phone, and `#today`, `#chat`, `#outreach` and `#leads` link straight to a page.
+**Layout:** a sidebar with the pages, **New chat**, and your saved chats (grouped by day, searchable). It collapses to an icon rail on a computer and slides in from the ☰ button on a phone. At the bottom: the workstation's status and **Settings** (theme, keyboard shortcuts, log out). The page works on a phone, and `#today`, `#chat`, `#outreach`, `#leads` and `#clips` link straight to a page.
+
+**Clips page:**
+- **Make clips** opens a chat with "Clip this: " typed in; paste the link and send.
+- While a job runs, it shows under **Working now** with its step (download, transcribe, pick, render) and progress, read from the clipper's own output, and the Clips item in the sidebar gets a dot. Clips appear as each one finishes rendering. To stop a job, use Stop in the chat that started it.
+- A video whose run stopped partway is marked **Incomplete**. Ask the chat to clip it again: finished steps (download, transcript, picks) are reused.
+- Files come from `video-pipeline/output/<video>/clips/`. The page only reads them; deleting clips is done in that folder.
 
 **Chat controls:**
 - **Stop** (the square button, or Esc) ends a reply early and keeps what was written. It also stops a running job like the clipper.
@@ -134,6 +141,6 @@ The console keeps a record of everyone you contact in `console/data/outreach.db`
 1. ✅ Terminal chat with tools and web search.
 2. ✅ Outreach tracking: statuses, history, follow-ups, Excel export.
 3. ✅ Web app: Today, Chat, Outreach, Leads, workstation status, and Wake-on-LAN (needs the MAC).
-4. Workstation worker: clip jobs run in the background with progress, so the 5070 and R9700 can work on different videos at once.
-5. Clip library with previews.
+4. Workstation worker: clip jobs run in the background (not tied to a chat), so the 5070 and R9700 can work on different videos at once.
+5. ✅ Clip library with previews, downloads and live job progress.
 6. Login, then deploy to the TrueNAS server as a Docker app and point it at the workstation.
