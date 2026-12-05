@@ -1,2 +1,4 @@
 # Outreach database and Excel exports: contact details, never commit
 data/
+# Personal settings (addresses, MACs, secrets)
+config.local.yaml

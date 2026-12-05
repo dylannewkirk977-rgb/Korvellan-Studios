@@ -8,13 +8,16 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "ddgs>=9.0",
+    "fastapi>=0.115",
     "openpyxl>=3.1",
     "pyyaml>=6.0.4",
     "truststore>=0.10",
+    "uvicorn[standard]>=0.30",
 ]
 
 [project.scripts]
 korvellan = "korvellan_console:main"
+korvellan-web = "korvellan_console.web:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

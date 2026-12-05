@@ -18,9 +18,23 @@ search:
   max_searches_per_question: 5
   max_page_chars: 8000               # how much of a web page the model reads
 
+# Web app (uv run korvellan-web). It's meant to live on the home server; until then it runs here.
+web:
+  host: 127.0.0.1                    # this computer only. 0.0.0.0 = whole home network (add a login first)
+  port: 8800
+
+# The workstation that does the heavy lifting (Ollama on the R9700, clipper on the 5070).
+# Put the real MAC/addresses in config.local.yaml (gitignored), not here.
+workstation:
+  name: Workstation
+  mac: null                          # Ethernet MAC (or a list of them), for Wake-on-LAN
+  broadcast: 255.255.255.255         # or your network's broadcast, e.g. 192.168.1.255
+  wol_port: 9
+
 # Folders, relative to the repo root (the folder above console/).
 # Never point these at the D: or F: drives.
 paths:
   prospect_finder: prospect-finder
   video_pipeline: video-pipeline
   outreach_db: console/data/outreach.db   # contacts + history (gitignored; exports go next to it)
+  chats_db: console/data/chats.db         # saved chats (gitignored). On the server: its data pool

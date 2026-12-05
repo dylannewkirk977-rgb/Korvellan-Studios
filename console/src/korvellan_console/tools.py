@@ -12,7 +12,7 @@ import subprocess
 import sys
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import outreach, websearch
@@ -29,7 +29,8 @@ class Context:
     cfg: dict
     repo: Path
     searches: int = 0  # web searches used for the current question
-    log: list = field(default_factory=list)
+    web: bool = False  # running behind the web app (no Explorer windows; downloads instead)
+    on_output: object = None  # callable(line) for live output of long tools; None = print
 
     def path(self, key: str) -> Path:
         return (self.repo / self.cfg["paths"][key]).resolve()
@@ -68,7 +69,7 @@ def check_path(p: str | Path) -> Path:
     return path
 
 
-def run_command(cmd: list[str], cwd: Path) -> tuple[int, str]:
+def run_command(ctx: Context, cmd: list[str], cwd: Path) -> tuple[int, str]:
     """Run a command, showing its output live; return (exit code, last lines of output)."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     tail: deque[str] = deque(maxlen=40)
@@ -78,7 +79,10 @@ def run_command(cmd: list[str], cwd: Path) -> tuple[int, str]:
     )
     try:
         for line in proc.stdout:
-            sys.stdout.write("   \033[2m│ " + line.rstrip("\n") + "\033[0m\n")
+            if ctx.on_output:
+                ctx.on_output(line.rstrip("\n"))
+            else:
+                sys.stdout.write("   \033[2m│ " + line.rstrip("\n") + "\033[0m\n")
             if "HF Hub" not in line:
                 tail.append(line.rstrip())
         proc.wait()
@@ -170,7 +174,7 @@ def find_local_businesses(ctx: Context, industry: str, cities: list[str] | None 
     cmd = ["uv", "run", "main.py", "search", "--industry", industry]
     for c in cities or []:
         cmd += ["--city", c]
-    code, out = run_command(cmd, ctx.path("prospect_finder"))
+    code, out = run_command(ctx, cmd, ctx.path("prospect_finder"))
     return f"exit code {code}\n{out}"
 
 
@@ -195,7 +199,7 @@ def find_creators(ctx: Context, niche: str, min_subs: int | None = None,
         cmd += ["--max-subs", str(max_subs)]
     if limit:
         cmd += ["--limit", str(limit)]
-    code, out = run_command(cmd, ctx.path("prospect_finder"))
+    code, out = run_command(ctx, cmd, ctx.path("prospect_finder"))
     return f"exit code {code}\n{out}"
 
 
@@ -228,7 +232,7 @@ def make_clips(ctx: Context, source: str, max_clips: int | None = None) -> str:
     cmd = ["uv", "run", "korvellan-video", "clipper", _clip_source(source)]
     if max_clips:
         cmd += ["-n", str(max_clips)]
-    code, out = run_command(cmd, ctx.path("video_pipeline"))
+    code, out = run_command(ctx, cmd, ctx.path("video_pipeline"))
     return f"exit code {code}\n{out}"
 
 
@@ -396,6 +400,9 @@ def list_outreach(ctx: Context, status: str | None = None, due_by: str | None = 
                   text: str | None = None, limit: int = 30) -> str:
     with _db(ctx) as con:
         rows = outreach.list_contacts(con, status, due_by, text, limit)
+        for r in rows:  # explicit blanks, so the model doesn't fill gaps with guesses
+            for k in ("service", "follow_up", "notes"):
+                r.setdefault(k, "(none recorded)")
         result = {"contacts": rows}
         if not (status or due_by or text):
             result["summary"] = outreach.summary_counts(con)
@@ -415,13 +422,16 @@ def outreach_history(ctx: Context, name: str, city: str | None = None) -> str:
 
 
 @tool(
-    "Export all tracked outreach (contacts and history) to a new Excel file and open its folder.",
+    "Export all tracked outreach (contacts and history) to a new Excel file for the user.",
     {},
 )
 def export_outreach(ctx: Context) -> str:
     out_dir = ctx.path("outreach_db").parent / "exports"
     with _db(ctx) as con:
         path = outreach.export_xlsx(con, out_dir)
+    if ctx.web:
+        return (f"Saved {path.name}. Give the user this download link as a markdown link: "
+                f"[{path.name}](/api/exports/{path.name})")
     os.startfile(out_dir)
     return f"Saved {path}"
 
@@ -441,11 +451,15 @@ def describe_call(name: str, args: dict) -> str:
     return f"⚙  {name}({shown})"
 
 
-def run(ctx: Context, name: str, args: dict, ask) -> str:
-    """Run a tool call from the model. `ask(prompt) -> bool` asks the user to confirm."""
+def run(ctx: Context, name: str, args: dict, ask, on_output=None) -> str:
+    """Run a tool call from the model. `ask(prompt) -> bool` asks the user to confirm;
+    `on_output(line)` receives live output from long tools (None = print to the terminal)."""
     entry = TOOLS.get(name)
     if not entry:
         return f"Error: there is no tool named '{name}'. Available: {', '.join(TOOLS)}"
+    if ctx.web and name == "open_folder":
+        return "Error: open_folder only works in the terminal console. In the web app, point the user to the page instead (Outreach, Leads)."
+    ctx.on_output = on_output
     try:
         # Checks inside `confirm` (e.g. blocked paths) run before the user is asked.
         if entry["confirm"] and not ask(entry["confirm"](args)):
@@ -458,3 +472,10 @@ def run(ctx: Context, name: str, args: dict, ask) -> str:
         return f"Error: bad arguments for {name}: {e}"
     except Exception as e:  # network errors, bad pages, etc. The model can tell the user.
         return f"Error: {type(e).__name__}: {e}"
+    finally:
+        ctx.on_output = None
+
+
+def schemas_for(ctx: Context) -> list[dict]:
+    """Tool definitions the model sees (the web app hides open_folder)."""
+    return [t["schema"] for n, t in TOOLS.items() if not (ctx.web and n == "open_folder")]
