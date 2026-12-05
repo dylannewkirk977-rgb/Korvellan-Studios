@@ -11,10 +11,11 @@ import os
 import subprocess
 import sys
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import websearch
+from . import outreach, websearch
 
 BLOCKED_DRIVES = ("D:", "F:")
 
@@ -315,6 +316,117 @@ def read_page(ctx: Context, url: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Outreach tracking (SQLite, see outreach.py)
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def _db(ctx: Context):
+    con = outreach.connect(ctx.path("outreach_db"))
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _lead_dir(ctx: Context) -> Path:
+    return ctx.path("prospect_finder") / "data"
+
+
+@tool(
+    "Record outreach the user says ALREADY happened (never a draft or a plan): an email sent, a "
+    "call, a DM, a visit, a text, a reply received, or a meeting. Finds the business/creator in the "
+    "lead lists (or tracks a new contact), adds it to their history, moves the status forward "
+    "automatically (e.g. email -> contacted, reply -> replied), and can set the next follow-up date.",
+    {
+        "name": {"type": "string", "description": "business or creator name"},
+        "action": {"type": "string", "enum": outreach.ACTIONS},
+        "summary": {"type": "string", "description": "what happened, one or two sentences"},
+        "day": {"type": "string", "description": "YYYY-MM-DD it happened; default today"},
+        "status": {"type": "string", "enum": outreach.STATUSES, "description": "only to override the automatic status"},
+        "follow_up": {"type": "string", "description": "YYYY-MM-DD for the next follow-up"},
+        "service": {"type": "string", "description": "what we're pitching, e.g. promo video, website, clipping"},
+        "city": {"type": "string", "description": "to tell apart businesses with the same name"},
+        "email": {"type": "string", "description": "only for contacts not in the lead lists"},
+        "phone": {"type": "string", "description": "only for contacts not in the lead lists"},
+    },
+    required=("name", "action", "summary"),
+)
+def log_outreach(ctx: Context, name: str, action: str, summary: str, day: str | None = None,
+                 status: str | None = None, follow_up: str | None = None, service: str | None = None,
+                 city: str | None = None, email: str | None = None, phone: str | None = None) -> str:
+    with _db(ctx) as con:
+        return outreach.log(con, _lead_dir(ctx), name, action, summary, day, status, follow_up,
+                            city, service, {"email": email, "phone": phone})
+
+
+@tool(
+    "Change a tracked lead without logging a contact: set status (e.g. lost, not_a_fit, won), "
+    "set or clear the follow-up date, add a note, or record what we're pitching.",
+    {
+        "name": {"type": "string"},
+        "status": {"type": "string", "enum": outreach.STATUSES},
+        "follow_up": {"type": "string", "description": "YYYY-MM-DD"},
+        "clear_follow_up": {"type": "boolean"},
+        "notes": {"type": "string", "description": "a note to add (kept with today's date)"},
+        "service": {"type": "string"},
+        "city": {"type": "string", "description": "to tell apart businesses with the same name"},
+    },
+    required=("name",),
+)
+def update_lead(ctx: Context, name: str, status: str | None = None, follow_up: str | None = None,
+                clear_follow_up: bool = False, notes: str | None = None, service: str | None = None,
+                city: str | None = None) -> str:
+    with _db(ctx) as con:
+        return outreach.update(con, _lead_dir(ctx), name, status, follow_up, notes, service, city,
+                               clear_follow_up)
+
+
+@tool(
+    "List leads being tracked for outreach, soonest follow-up first. Filter by status, by follow-ups "
+    "due on or before a date (use today's date for 'due today', etc.), or by text in name/city/notes. "
+    "With no filters, also returns counts per status.",
+    {
+        "status": {"type": "string", "enum": outreach.STATUSES},
+        "due_by": {"type": "string", "description": "YYYY-MM-DD"},
+        "text": {"type": "string"},
+        "limit": {"type": "integer", "description": "default 30"},
+    },
+)
+def list_outreach(ctx: Context, status: str | None = None, due_by: str | None = None,
+                  text: str | None = None, limit: int = 30) -> str:
+    with _db(ctx) as con:
+        rows = outreach.list_contacts(con, status, due_by, text, limit)
+        result = {"contacts": rows}
+        if not (status or due_by or text):
+            result["summary"] = outreach.summary_counts(con)
+    if not rows and not result.get("summary", {}).get("by_status"):
+        return "No outreach tracked yet."
+    return json.dumps(result, ensure_ascii=False)
+
+
+@tool(
+    "Show one tracked lead's details and full outreach history (every email, call, reply, note).",
+    {"name": {"type": "string"}, "city": {"type": "string"}},
+    required=("name",),
+)
+def outreach_history(ctx: Context, name: str, city: str | None = None) -> str:
+    with _db(ctx) as con:
+        return json.dumps(outreach.history(con, name, city), ensure_ascii=False)
+
+
+@tool(
+    "Export all tracked outreach (contacts and history) to a new Excel file and open its folder.",
+    {},
+)
+def export_outreach(ctx: Context) -> str:
+    out_dir = ctx.path("outreach_db").parent / "exports"
+    with _db(ctx) as con:
+        path = outreach.export_xlsx(con, out_dir)
+    os.startfile(out_dir)
+    return f"Saved {path}"
+
+
+# ---------------------------------------------------------------------------
 
 def describe_call(name: str, args: dict) -> str:
     """One line shown to the user for every tool call."""
@@ -322,6 +434,9 @@ def describe_call(name: str, args: dict) -> str:
         return f'🔎 searching: "{args.get("query", "")}"'
     if name == "read_page":
         return f"🌐 reading: {args.get('url', '')}"
+    if name in ("log_outreach", "update_lead"):
+        shown = ", ".join(f"{k}={v!r}" for k, v in args.items())
+        return f"📝 {name}({shown})"
     shown = ", ".join(f"{k}={v!r}" for k, v in args.items())
     return f"⚙  {name}({shown})"
 
@@ -337,7 +452,7 @@ def run(ctx: Context, name: str, args: dict, ask) -> str:
             return (f"The user chose not to run {name} right now (nothing is broken). Don't offer "
                     "the same action again; briefly offer a different way to help.")
         return entry["fn"](ctx, **args)
-    except ToolError as e:
+    except (ToolError, outreach.OutreachError) as e:
         return f"Error: {e}"
     except TypeError as e:
         return f"Error: bad arguments for {name}: {e}"

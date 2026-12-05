@@ -4,12 +4,12 @@ Run from the console/ folder:  uv run korvellan
 """
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import yaml
 
-from . import llm, tools
+from . import llm, outreach, tools
 
 CONSOLE_DIR = Path(__file__).resolve().parents[2]   # console/
 REPO = CONSOLE_DIR.parent.resolve()
@@ -18,6 +18,7 @@ SYSTEM_PROMPT = """You are the assistant inside the Korvellan Studios agent cons
 is a small studio in the Minneapolis-St. Paul area that sells AI-powered services: short-form video \
 clipping for creators, websites and promo videos for local businesses, and business automation \
 (e.g. AI receptionists). Today is {today}.
+Calendar for date math (use it; don't compute weekdays yourself): {calendar}
 
 You help the owner find and research leads, make clips, and plan outreach, by calling tools.
 
@@ -34,6 +35,11 @@ the question, and ALWAYS end with a "Sources:" list of the links you relied on.
 - For a big request, do it step by step and keep the user informed.
 - When drafting outreach (emails, DMs, call scripts), be short, specific to the business, and \
 honest; no fake urgency.
+- Outreach tracking: only call log_outreach for contact the user says ALREADY happened ("I emailed \
+X", "Y replied"). Drafting or planning is not contact. Convert relative dates ("Friday", "in a \
+week") to YYYY-MM-DD from today's date. After an email/call/DM with no follow-up date given, \
+suggest one (usually 3-5 business days). If several leads match a name, ask which one.
+- Nothing is deleted: for a dead lead use update_lead with status lost or not_a_fit.
 - Answer concisely, in plain language. Use short lists or small tables for leads."""
 
 COLOR = {"dim": "\033[2m", "bold": "\033[1m", "cyan": "\033[36m", "yellow": "\033[33m",
@@ -54,6 +60,25 @@ def ask(prompt: str) -> bool:
     except EOFError:
         return False
     return answer.strip().lower() in ("y", "yes")
+
+
+def show_follow_ups(ctx: tools.Context) -> None:
+    """At startup: list follow-ups due today or earlier."""
+    db_path = ctx.path("outreach_db")
+    if not db_path.exists():
+        return
+    con = outreach.connect(db_path)
+    try:
+        due = outreach.list_contacts(con, due_by=date.today().isoformat(), limit=10)
+    finally:
+        con.close()
+    if not due:
+        return
+    print(c(f"\n{len(due)} follow-up(s) due:", "yellow"))
+    for d in due:
+        late = " (overdue)" if d["follow_up"] < date.today().isoformat() else ""
+        print(c(f"  • {d['name']}" + (f", {d['city']}" if d.get("city") else "")
+                + f": {d['status']}, follow up {d['follow_up']}{late}", "yellow"))
 
 
 def answer_question(ctx: tools.Context, messages: list[dict]) -> None:
@@ -98,12 +123,17 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     cfg = load_config()
     ctx = tools.Context(cfg=cfg, repo=REPO)
-    system = {"role": "system", "content": SYSTEM_PROMPT.format(today=date.today().isoformat())}
+    today = date.today()
+    calendar = ", ".join(f"{d:%a} {d.isoformat()}" for d in (today + timedelta(days=i) for i in range(1, 22)))
+    system = {"role": "system", "content": SYSTEM_PROMPT.format(today=f"{today:%A} {today.isoformat()}",
+                                                                calendar=calendar)}
     messages = [system]
 
     print(c("Korvellan Studios console", "bold"),
           c(f"· {cfg['llm']['model']} · search: {cfg['search']['backend']}", "dim"))
-    print(c("Ask in plain English. 'new' = fresh conversation, 'exit' = quit, Ctrl+C = cancel a step.\n", "dim"))
+    print(c("Ask in plain English. 'new' = fresh conversation, 'exit' = quit, Ctrl+C = cancel a step.", "dim"))
+    show_follow_ups(ctx)
+    print()
 
     while True:
         try:

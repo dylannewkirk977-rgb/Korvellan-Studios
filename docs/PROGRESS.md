@@ -1,7 +1,7 @@
 # Progress
 
 ## Current focus
-**Agent console** ([console/](../console/README.md)): phase 1 (terminal chat with tools and web search) works. Next: outreach tracking.
+**Agent console** ([console/](../console/README.md)): phases 1 (terminal chat, tools, web search) and 2 (outreach tracking) work. Next: background jobs.
 
 ## Done
 - **2026-11-26**: New motherboard (ASUS ProArt X870E-CREATOR WIFI) and **Radeon AI PRO R9700 installed**. Windows reinstalled, so all tools and chat history on C: were lost.
@@ -35,13 +35,14 @@
 - **2026-11-26**: User feedback: clips cut off mid-thought. Cause: transcript lines are about 1.3 s and nearly all end in a period, so "end of a sentence" isn't "end of the thought". Fix: `snap_to_pauses` in `pick_moments.py` moves the end to a statement followed by a pause of at least 0.5 s (questions don't count) and the start back up to 8 s to the beginning of the thought. `max_seconds` raised from 60 to 90, and the prompt asks for setup plus a finished payoff. Re-run: 10 clips, 25–54 s, 9 of 10 end at a real pause (#4 still ends with a 0.1 s gap). Old clips kept in `clips-v1/`. Ranking with thinking took 261 s of the 8m 42s.
 - **2026-11-30**: yt-dlp warning fixed: reinstalled as `yt-dlp[default]`, which bundles the challenge-solver script (`yt-dlp-ejs`) that deno needs.
 - **2026-11-30**: **Agent console, phase 1** (`console/`, `uv run korvellan`). `qwen3.5:27b` with Ollama tool calling. Tools: `query_leads`, `find_local_businesses`, `find_creators`*, `make_clips`*, `list_clips`, `open_folder`, `web_search`, `read_page` (*asks first). D:/F: blocked and `open_folder` limited to the project, both in code. No delete tools. Web search: the model decides from the tool descriptions and the system prompt (local data first, web for things that change), every search is shown, capped at 5 per question, and answers end with Sources. Backend `ddgs` (free; engines fail at random, so it tries Bing → Yahoo → Google → DuckDuckGo → Brave); SearXNG on the TrueNAS server is one config line once it's up. Added `truststore` (uv's Python didn't trust Windows' HTTPS certificates). Tested: leads + website check in 35 s; automatic web search with sources; declining a job. Weakness: it can still overstate a single source (called one vendor's blog post "what most Twin Cities salons use").
+- **2026-11-30**: **Agent console, phase 2: outreach tracking.** SQLite at `console/data/outreach.db` (gitignored): contacts (copied from the lead CSVs on first contact, or "other") plus a dated events history. Tools: `log_outreach`, `update_lead`, `list_outreach`, `outreach_history`, `export_outreach` (a new dated .xlsx each time, via `openpyxl`). Status only moves forward automatically; ambiguous names (e.g. many Great Clips) get asked about; nothing is deleted (lost / not_a_fit). Follow-ups that are due show at startup. The model gets a 3-week calendar and weekday names from code, because it got weekdays wrong on its own. The CSVs had no extra columns, so there were no Excel notes to import. Tested end to end with the 27B on a scratch database: logs only real contact (not drafts), handles "next Friday" and "in 2 days", suggests follow-up dates.
 
 ## Feedback so far
 - Test video: timestamps were decent, but the source itself is low-energy. Need a livelier Creative Commons podcast/interview.
 - No caption censoring for now (user's call).
 
 ## Next
-1. **Console phase 2: outreach tracking.** Contacted / replied / follow-up dates in a small local database (not the CSV, since Excel locks open files), with export to Excel and a one-time import of notes from Excel.
+1. ~~Console phase 2: outreach tracking~~ (done 2026-11-30).
 2. Console phase 3: background jobs with progress (the 5070 and R9700 working on different videos at once). Phase 4: local web UI with clip previews.
 3. SearXNG on the TrueNAS server → set `search.backend: searxng` in `console/config.yaml`.
 4. Clipper: re-run on new source material for user review (old test clips deleted 2026-11-30).
