@@ -43,7 +43,7 @@
 - No caption censoring for now (user's call).
 
 ## Next
-1. Wake-on-LAN test once the server is running. The workstation stays on Wi-Fi for the internet and is cabled to the server over Ethernet; the links show "disconnected" only because the server is off. Both Ethernet MACs are in `console/config.local.yaml`. Test waking from sleep and from shutdown (that decides whether Fast Startup goes off). The server needs to reach Ollama on the workstation over that cable: work out the addressing (if it's a direct cable, both ends need static IPs), and turn off NordVPN's "Invisibility on LAN" for that link.
+1. Wake-on-LAN test once the server is running. The workstation stays on Wi-Fi for the internet and is cabled to the server over Ethernet; the links show "disconnected" only because the server is off. Both Ethernet MACs are in `console/config.local.yaml`. Test waking from sleep and from shutdown (that decides whether Fast Startup goes off). The server needs to reach Ollama on the workstation over that cable: work out the addressing (if it's a direct cable, both ends need static IPs), and NordVPN's "Invisibility on LAN" (already turned off, 2026-12-05).
 2. Workstation worker for clip jobs (background, with progress), then a clip library with previews, then a login, then deploy to TrueNAS.
 3. SearXNG on the TrueNAS server → set `search.backend: searxng` in `console/config.yaml`.
 4. Clipper: re-run on new source material for user review (old test clips deleted 2026-11-30).
