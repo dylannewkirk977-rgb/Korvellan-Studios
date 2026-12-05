@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Korvellan Studios · Log in</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#09090b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Korvellan">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="/assets/app.css?v={{v}}">
+<script>
+  (() => { let p = "dark"; try { p = localStorage.getItem("k-theme") || "dark"; } catch {}
+    const dark = p === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : p !== "light";
+    document.documentElement.dataset.theme = dark ? "dark" : "light"; })();
+</script>
+<style>
+  body { overflow: auto; display: grid; place-items: center; min-height: 100dvh; padding: 24px 16px; }
+  .login { width: 100%; max-width: 360px; }
+  .login .brand { justify-content: center; flex-direction: column; gap: 14px; margin-bottom: 22px; text-align: center; }
+  .login .brand-mark { width: 44px; height: 44px; border-radius: 12px; box-shadow: var(--shadow-md); }
+  .login h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.02em; }
+  .login .lead { margin: 4px 0 0; color: var(--text-3); font-size: 13px; }
+  .login form { display: grid; gap: 12px; padding: 20px; background: var(--bg-1); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-md); }
+  .login .input { height: 38px; width: 100%; }
+  .login .btn { height: 38px; width: 100%; }
+  .login .err:empty { display: none; }
+  .login .err { margin: 0; color: var(--bad); font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
+  .login .foot { text-align: center; color: var(--text-3); font-size: 12px; margin-top: 14px; }
+</style>
+</head>
+<body>
+{{icons}}
+<main class="login">
+  <div class="brand">
+    <img class="brand-mark" src="/icon.svg" alt="">
+    <div><h1>Korvellan Studios</h1><p class="lead">Your private AI console</p></div>
+  </div>
+  <form id="f">
+    <label class="field"><span>Password</span>
+      <input class="input" type="password" id="pw" autocomplete="current-password" autofocus required>
+    </label>
+    <button class="btn btn-primary" id="go">Log in</button>
+    <p class="err" id="err" role="alert"></p>
+  </form>
+  <p class="foot">You'll stay logged in on this device for 90 days.</p>
+</main>
+<script>
+const f = document.getElementById("f"), btn = document.getElementById("go"), err = document.getElementById("err"), pw = document.getElementById("pw");
+const fail = text => { err.innerHTML = '<svg class="i i-sm" aria-hidden="true"><use href="#i-circle-alert"/></svg>'; err.append(text); };
+f.addEventListener("submit", async e => {
+  e.preventDefault();
+  btn.disabled = true; btn.textContent = "Logging in…"; err.textContent = "";
+  try {
+    const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pw.value }) });
+    if (res.ok) { location.href = "/" + (location.hash || "#today"); return; }
+    fail((await res.json()).detail || "Couldn't log in.");
+  } catch { fail("Can't reach the app."); }
+  btn.disabled = false; btn.textContent = "Log in";
+  pw.select();
+});
+</script>
+</body>
+</html>

@@ -8,27 +8,139 @@ Until the server is ready it runs on the workstation itself.
 
 Run:  uv run korvellan-web     then open http://localhost:8800
 """
+import hashlib
 import json
 import queue
 import re
 import socket
 import threading
 import urllib.request
-import uuid
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import REPO, chats, load_config, outreach, tools
+from . import REPO, auth, chats, load_config, outreach, tools
 from .agent import Agent, system_message
 
 STATIC = Path(__file__).parent / "static"
+ASSETS = STATIC / "assets"   # stylesheet, script, fonts, icons: no secrets, so no login needed
 
 cfg = load_config()
 app = FastAPI(title="Korvellan Studios", docs_url=None, redoc_url=None)
+app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
+
+# ---------------------------------------------------------------------------
+# Login. With a password set, everything needs a session cookie. Without one,
+# only this computer itself may use the app (and main() won't listen beyond it).
+# ---------------------------------------------------------------------------
+
+PUBLIC_PATHS = {"/login", "/api/login", "/manifest.webmanifest", "/icon.svg", "/icon-192.png",
+                "/icon-512.png", "/apple-touch-icon.png"}
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def auth_file() -> Path:
+    return tools.Context(cfg=cfg, repo=REPO).path("auth_file")
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    if request.url.path in PUBLIC_PATHS or request.url.path.startswith("/assets/"):
+        return await call_next(request)
+    data = auth.load(auth_file())
+    client = request.client.host if request.client else ""
+    if data is None:
+        if client in LOOPBACK:
+            return await call_next(request)
+        return JSONResponse({"detail": "No password set. Run: uv run korvellan-web --set-password"}, 403)
+    if auth.valid_session(data, request.cookies.get(auth.COOKIE)):
+        return await call_next(request)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": "Please log in."}, 401)
+    return RedirectResponse("/login")
+
+
+def page(name: str) -> str:
+    """An HTML page with the icon sprite inlined and asset links versioned (so updates aren't cached)."""
+    files = [ASSETS / "app.css", ASSETS / "app.js", ASSETS / "icons.svg"]
+    version = hashlib.sha1("".join(f"{f.name}{f.stat().st_mtime_ns}" for f in files).encode()).hexdigest()[:10]
+    html = (STATIC / name).read_text(encoding="utf-8")
+    return html.replace("{{icons}}", (ASSETS / "icons.svg").read_text(encoding="utf-8")).replace("{{v}}", version)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return page("login.html")
+
+
+class LoginIn(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    data = auth.load(auth_file())
+    if data is None:
+        raise HTTPException(400, "No password set yet. Run: uv run korvellan-web --set-password")
+    ip = request.client.host if request.client else "?"
+    if auth.locked_out(ip):
+        raise HTTPException(429, "Too many wrong passwords. Wait 5 minutes and try again.")
+    if not auth.check_password(data, body.password):
+        auth.record_failure(ip)
+        raise HTTPException(401, "Wrong password.")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(auth.COOKIE, auth.make_session(data), max_age=auth.SESSION_DAYS * 86400,
+                    httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return resp
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Home-screen app: manifest and icons
+# ---------------------------------------------------------------------------
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return JSONResponse({
+        "name": "Korvellan Studios", "short_name": "Korvellan",
+        "start_url": "/#today", "scope": "/", "display": "standalone",
+        "background_color": "#09090b", "theme_color": "#09090b",
+        "icons": [
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+        ],
+    }, media_type="application/manifest+json")
+
+
+@app.get("/icon.svg")
+def icon_svg():
+    return FileResponse(STATIC / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/icon-192.png")
+def icon_192():
+    return FileResponse(STATIC / "icon-192.png", media_type="image/png")
+
+
+@app.get("/icon-512.png")
+def icon_512():
+    return FileResponse(STATIC / "icon-512.png", media_type="image/png")
+
+
+@app.get("/apple-touch-icon.png")
+def apple_icon():
+    return FileResponse(STATIC / "apple-touch-icon.png", media_type="image/png")
 
 # ---------------------------------------------------------------------------
 # Conversations: kept in memory while open, saved to the chats database after
@@ -52,7 +164,7 @@ def get_conv(cid: str) -> dict:
             log: list[dict] = []
             saved = chats.load(chats_db(), cid)
             if saved:
-                agent.messages, log = saved
+                agent.messages, log, agent.model = saved
                 agent.messages[0] = system_message()  # today's date, current instructions
             conversations[cid] = {"agent": agent, "log": log, "busy": threading.Lock()}
         return conversations[cid]
@@ -60,7 +172,7 @@ def get_conv(cid: str) -> dict:
 
 def save_conv(cid: str, conv: dict) -> None:
     try:
-        chats.save(chats_db(), cid, conv["agent"].messages, conv["log"])
+        chats.save(chats_db(), cid, conv["agent"].messages, conv["log"], conv["agent"].model)
     except Exception as e:  # never lose the reply because saving failed; just report it
         print(f"Couldn't save chat {cid}: {e}")
 
@@ -72,7 +184,7 @@ def stream(cid: str, conv: dict, work) -> StreamingResponse:
     q: queue.Queue = queue.Queue()
 
     def emit(event: dict) -> None:
-        if event["type"] != "output":
+        if event["type"] not in ("output", "delta"):  # live-only; the answer/step that follows is saved
             conv["log"].append(event)
         q.put(event)
 
@@ -93,7 +205,8 @@ def stream(cid: str, conv: dict, work) -> StreamingResponse:
     def events():
         while (event := q.get()) is not None:
             yield json.dumps(event, ensure_ascii=False) + "\n"
-        yield json.dumps({"type": "done", "waiting": conv["agent"].waiting}) + "\n"
+        yield json.dumps({"type": "done", "waiting": conv["agent"].waiting,
+                          "can_regenerate": conv["agent"].can_regenerate()}) + "\n"
 
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
@@ -101,11 +214,27 @@ def stream(cid: str, conv: dict, work) -> StreamingResponse:
 class ChatIn(BaseModel):
     cid: str
     message: str
+    model: str | None = None
 
 
 class ConfirmIn(BaseModel):
     cid: str
     approved: bool
+
+
+class ConvIn(BaseModel):
+    cid: str
+    model: str | None = None
+
+
+def use_model(conv: dict, model: str | None) -> None:
+    """Switch the chat's model (each chat keeps its own) if the page picked a different one."""
+    agent = conv["agent"]
+    if model and model != (agent.model or cfg["llm"]["model"]):
+        if model not in {m["name"] for m in chat_models()}:
+            raise HTTPException(400, f"'{model}' isn't an installed model that can use tools.")
+        agent.model = model
+        conv["log"].append({"type": "notice", "text": f"Switched to {model}"})
 
 
 @app.post("/api/chat")
@@ -114,8 +243,11 @@ def chat(body: ChatIn):
     text = body.message.strip()
     if not text:
         raise HTTPException(400, "empty message")
-    conv["log"].append({"type": "user", "text": text})
+    if conv["busy"].locked():
+        raise HTTPException(409, "Still working on the last message.")
     agent = conv["agent"]
+    use_model(conv, body.model)
+    conv["log"].append({"type": "user", "text": text})
 
     def work(emit):
         checkpoint = len(agent.messages)
@@ -133,8 +265,49 @@ def confirm(body: ConfirmIn):
     conv = get_conv(body.cid)
     if not conv["agent"].waiting:
         raise HTTPException(409, "Nothing is waiting for confirmation.")
-    conv["log"].append({"type": "action", "text": "✓ Run it" if body.approved else "✕ Cancel"})
+    conv["log"].append({"type": "action", "text": "Run it" if body.approved else "Cancel",
+                        "approved": body.approved})
     return stream(body.cid, conv, lambda emit: conv["agent"].resume(body.approved, emit))
+
+
+@app.post("/api/chat/stop")
+def stop(body: ConvIn):
+    """The Stop button: ends the reply being written, or the job (clipper, search) being run."""
+    conv = get_conv(body.cid)
+    if not conv["busy"].locked():
+        return {"ok": False, "detail": "Nothing is running."}
+    conv["agent"].stop()
+    return {"ok": True}
+
+
+@app.post("/api/chat/regenerate")
+def regenerate(body: ConvIn):
+    """Answer the last question again (optionally with another model). Refused when that answer
+    logged outreach, changed a lead or ran a job, so nothing gets done twice."""
+    conv = get_conv(body.cid)
+    agent = conv["agent"]
+    if conv["busy"].locked():
+        raise HTTPException(409, "Still working on the last message.")
+    if not agent.can_regenerate():
+        raise HTTPException(409, "This answer can't be regenerated: it changed saved data or ran a job.")
+    log = conv["log"]
+    last_user = max(i for i, e in enumerate(log) if e["type"] == "user")
+    saved = list(agent.messages), list(log)
+    del log[last_user + 1:]
+    try:
+        use_model(conv, body.model)
+    except HTTPException:
+        log[:] = saved[1]
+        raise
+
+    def work(emit):
+        try:
+            agent.regenerate(emit)
+        except Exception:
+            agent.messages[:], log[:] = saved  # keep the old answer if the new one failed
+            raise
+
+    return stream(body.cid, conv, work)
 
 
 @app.get("/api/chats")
@@ -143,10 +316,61 @@ def chat_list(text: str | None = None, limit: int = 50):
     return chats.recent(chats_db(), limit, text or None)
 
 
+@app.delete("/api/chat/{cid}")
+def chat_delete(cid: str):
+    """Delete a saved chat. Only chats: outreach it logged stays in the outreach database."""
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", cid or ""):
+        raise HTTPException(400, "bad conversation id")
+    with conv_lock:
+        conv = conversations.get(cid)
+        if conv and conv["busy"].locked():
+            raise HTTPException(409, "This chat is still writing a reply. Stop it first.")
+        conversations.pop(cid, None)
+    chats.delete(chats_db(), cid)
+    return {"ok": True}
+
+
 @app.get("/api/chat/{cid}")
 def chat_log(cid: str):
     conv = get_conv(cid)
-    return {"log": conv["log"], "waiting": conv["agent"].waiting, "busy": conv["busy"].locked()}
+    busy = conv["busy"].locked()
+    return {"log": conv["log"], "waiting": conv["agent"].waiting, "busy": busy,
+            "model": conv["agent"].model or cfg["llm"]["model"],
+            "can_regenerate": not busy and conv["agent"].can_regenerate()}
+
+
+_caps_cache: dict[str, list[str]] = {}   # model digest -> capabilities
+
+
+def chat_models() -> list[dict]:
+    """Installed Ollama models that can call tools (the console needs that). Empty if offline."""
+    tags = _ollama("/api/tags")
+    if tags is None:
+        return []
+    out = []
+    for m in tags.get("models", []):
+        digest = m.get("digest", m["name"])
+        if digest not in _caps_cache:
+            req = urllib.request.Request(cfg["llm"]["base_url"].rstrip("/") + "/api/show",
+                                         json.dumps({"model": m["name"]}).encode(),
+                                         {"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    _caps_cache[digest] = json.load(r).get("capabilities", [])
+            except Exception:
+                continue
+        caps = _caps_cache[digest]
+        if "tools" in caps:
+            details = m.get("details", {})
+            out.append({"name": m["name"], "size_gb": round(m.get("size", 0) / 1e9, 1),
+                        "params": details.get("parameter_size", ""), "thinking": "thinking" in caps,
+                        "default": m["name"] == cfg["llm"]["model"]})
+    return sorted(out, key=lambda x: (not x["default"], x["name"]))
+
+
+@app.get("/api/models")
+def models():
+    return {"default": cfg["llm"]["model"], "models": chat_models()}
 
 
 # ---------------------------------------------------------------------------
@@ -165,12 +389,15 @@ def _ollama(path: str, timeout: float = 2.0) -> dict | None:
 def status():
     tags = _ollama("/api/tags")
     loaded = _ollama("/api/ps") if tags is not None else None
+    version = _ollama("/api/version") if tags is not None else None
     ws = cfg.get("workstation", {})
     con = outreach.connect(tools.Context(cfg=cfg, repo=REPO).path("outreach_db"))
     try:
         counts = outreach.summary_counts(con)
     finally:
         con.close()
+    with conv_lock:
+        generating = sum(1 for c in conversations.values() if c["busy"].locked())
     return {
         "workstation": {
             "name": ws.get("name", "Workstation"),
@@ -178,13 +405,27 @@ def status():
             "model_ready": tags is not None and any(m.get("name") == cfg["llm"]["model"] for m in tags.get("models", [])),
             "model_loaded": bool(loaded and any(m.get("name") == cfg["llm"]["model"] for m in loaded.get("models", []))),
             "can_wake": bool(ws.get("mac")),
+            "ollama_version": (version or {}).get("version"),
+            # Models in memory right now, as Ollama reports them (/api/ps): nothing estimated.
+            "loaded": [_loaded_model(m) for m in (loaded or {}).get("models", [])],
         },
+        "generating": generating,   # replies being written right now (all chats)
         "model": cfg["llm"]["model"],
         "search": cfg["search"]["backend"],
+        "login": auth.load(auth_file()) is not None,
         "follow_ups_due": counts["follow_ups_due"],
         "by_status": counts["by_status"],
         "today": date.today().isoformat(),
     }
+
+
+def _loaded_model(m: dict) -> dict:
+    size, vram = m.get("size") or 0, m.get("size_vram") or 0
+    details = m.get("details") or {}
+    return {"name": m.get("name"), "size_gb": round(size / 1e9, 1), "vram_gb": round(vram / 1e9, 1),
+            "gpu_percent": round(100 * vram / size) if size else None,
+            "context": m.get("context_length"), "params": details.get("parameter_size", ""),
+            "quantization": details.get("quantization_level", ""), "expires_at": m.get("expires_at")}
 
 
 def send_magic_packet(mac: str, broadcast: str, port: int = 9) -> None:
@@ -344,15 +585,41 @@ def lead_names(q: str = ""):
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return (STATIC / "index.html").read_text(encoding="utf-8")
+    return page("index.html")
+
+
+def _lan_addresses() -> list[str]:
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    ips = sorted({i[4][0] for i in infos})
+    # Skip loopback and VPN/Tailscale-style 100.64.0.0/10 addresses.
+    return [ip for ip in ips if not ip.startswith("127.") and not (ip.startswith("100.") and 64 <= int(ip.split(".")[1]) <= 127)]
 
 
 def main() -> int:
+    import argparse
+
     import uvicorn
+    parser = argparse.ArgumentParser(prog="korvellan-web", description="Korvellan Studios web app")
+    parser.add_argument("--set-password", action="store_true", help="Set or change the login password")
+    args = parser.parse_args()
+    if args.set_password:
+        auth.set_password(auth_file())
+        return 0
+
     web = cfg.get("web", {})
     host, port = web.get("host", "127.0.0.1"), int(web.get("port", 8800))
-    if host not in ("127.0.0.1", "localhost"):
-        print("WARNING: listening beyond this computer, and there is no login yet. Home network only.")
+    has_password = auth.load(auth_file()) is not None
+    if host not in LOOPBACK and not has_password:
+        print("Not starting: web.host lets other devices connect, but no password is set.\n"
+              "Run:  uv run korvellan-web --set-password")
+        return 1
     print(f"Korvellan Studios web app: http://localhost:{port}")
+    if host not in LOOPBACK:
+        for ip in _lan_addresses():
+            print(f"  on your home network:   http://{ip}:{port}")
+    print("  login: " + ("on" if has_password else "off (this computer only)"))
     uvicorn.run(app, host=host, port=port, log_level="warning")
     return 0

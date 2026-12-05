@@ -68,12 +68,15 @@ def show_follow_ups(ctx: tools.Context) -> None:
                 + f": {d['status']}, follow up {d['follow_up']}{late}", "yellow"))
 
 
+STEP_PREFIX = {"search": "🔎 ", "read": "🌐 ", "write": "📝 ", "tool": "⚙  ", "cancelled": "✕ "}
+
+
 def print_event(event: dict) -> None:
     kind, text = event["type"], event.get("text", "")
     if kind == "answer":
         print(f"\n{text}\n")
     elif kind == "step":
-        print(c(f"   {text}", "cyan"))
+        print(c(f"   {STEP_PREFIX.get(event.get('kind'), '')}{text}", "cyan"))
     elif kind == "output":
         print(c(f"   │ {text}", "dim"))
     elif kind == "error":

@@ -3,16 +3,21 @@
 The model answers or asks for tool calls; we run the tools and feed results back
 until it answers. Every step is reported through `emit(event)`:
 
-    {"type": "step", "text": "🔎 searching: ..."}     a tool call starting
+    {"type": "delta", "text": "..."}                   answer text as it streams in (not saved)
+    {"type": "step", "kind": ..., "label": ..., "detail": ..., "text": ...}
+                                                       a tool call starting; kind is search, read,
+                                                       write, tool, note (the model's own words
+                                                       between steps) or cancelled
     {"type": "output", "text": "..."}                  a line of output from a long tool
     {"type": "error", "text": "..."}                   a tool returned an error
-    {"type": "confirm", "prompt": "..."}               needs the user's OK (web: loop pauses)
-    {"type": "answer", "text": "..."}                  the final answer
+    {"type": "confirm", "label": ..., "prompt": ...}   needs the user's OK (web: loop pauses)
+    {"type": "answer", "text": ..., "model": ..., "stats": {...}, "stopped": bool}
+                                                       the final answer (stats: Ollama's speed numbers)
     {"type": "notice", "text": "..."}                  e.g. stopped after too many steps
 
 Confirmations: the terminal passes `ask` (asks y/n on the spot). The web app passes
 no `ask`, so the loop pauses at a tool that needs confirming; `resume(approved)`
-continues it.
+continues it. `stop()` (another thread) ends the current reply early.
 """
 import json
 from datetime import date, timedelta
@@ -81,6 +86,13 @@ class Agent:
         self.messages = [system_message()]
         self.pending: list[dict] | None = None   # tool calls waiting on the user's OK (web)
         self._decision: bool | None = None
+        self.model: str | None = None            # per-chat model; None = llm.model from config
+
+    def llm_cfg(self) -> dict:
+        cfg = dict(self.ctx.cfg["llm"])
+        if self.model:
+            cfg["model"] = self.model
+        return cfg
 
     def reset(self) -> None:
         self.messages = [system_message()]
@@ -97,7 +109,7 @@ class Agent:
             # A new message instead of Run/Cancel counts as "no" for the waiting step.
             self._decline_pending()
         self.messages.append({"role": "user", "content": text + "\n\n" + date_hint()})
-        self.ctx.searches = 0
+        self._start()
         self._loop(emit)
 
     def resume(self, approved: bool, emit) -> None:
@@ -105,10 +117,44 @@ class Agent:
             return
         calls, self.pending = self.pending, None
         self._decision = approved
-        if self._run_calls(calls, emit):
+        self._start(new_question=False)
+        status = self._run_calls(calls, emit)
+        if status == "done":
             self._loop(emit)
+        elif status == "stopped":
+            self._stopped(emit)
+
+    def stop(self) -> None:
+        """Called from another thread (the Stop button): end the current reply early."""
+        self.ctx.cancel.cancel()
+
+    def can_regenerate(self) -> bool:
+        """True when the last question got a plain answer and nothing in that turn changed saved
+        data or started a job (redoing those could log outreach twice, re-run the clipper...)."""
+        i = self._last_user()
+        if i is None or self.pending is not None:
+            return False
+        turn = self.messages[i + 1:]
+        if not turn or turn[-1]["role"] != "assistant" or turn[-1].get("tool_calls"):
+            return False
+        return not any(_parse_call(call)[0] in tools.SIDE_EFFECTS
+                       for m in turn for call in m.get("tool_calls") or [])
+
+    def regenerate(self, emit) -> None:
+        """Answer the last question again (check can_regenerate first)."""
+        del self.messages[self._last_user() + 1:]
+        self._start()
+        self._loop(emit)
 
     # -- internals ----------------------------------------------------------
+
+    def _start(self, new_question: bool = True) -> None:
+        if new_question:
+            self.ctx.searches = 0
+        self.ctx.cancel.reset()
+
+    def _last_user(self) -> int | None:
+        return next((i for i in range(len(self.messages) - 1, 0, -1) if self.messages[i]["role"] == "user"), None)
 
     def _decline_pending(self) -> None:
         for call in self.pending or []:
@@ -119,27 +165,54 @@ class Agent:
 
     def _loop(self, emit) -> None:
         max_steps = int(self.ctx.cfg["llm"].get("max_tool_steps", 12))
+        cfg = self.llm_cfg()
         for _ in range(max_steps):
-            msg = llm.chat(self.ctx.cfg["llm"], self.messages, tools.schemas_for(self.ctx))
-            calls = msg.get("tool_calls") or []
-            content = (msg.get("content") or "").strip()
+            if self.ctx.cancel.cancelled:
+                self._stopped(emit)
+                return
+            msg = llm.chat_stream(cfg, self.messages, tools.schemas_for(self.ctx),
+                                  on_delta=lambda text: emit({"type": "delta", "text": text}),
+                                  cancel=self.ctx.cancel)
+            content = msg["content"].strip()
+            if msg["stopped"]:
+                self._stopped(emit, content)
+                return
+            calls = msg["tool_calls"]
             entry = {"role": "assistant", "content": content}
             if calls:
                 entry["tool_calls"] = calls
             self.messages.append(entry)
             if not calls:
-                emit({"type": "answer", "text": content or "(no answer)"})
+                emit({"type": "answer", "text": content or "(no answer)", "model": cfg["model"],
+                      "stats": msg["stats"]})
                 return
             if content:
-                emit({"type": "step", "text": content})
-            if not self._run_calls(list(calls), emit):
-                return  # paused for confirmation
+                emit({"type": "step", "kind": "note", "label": "", "detail": "", "text": content})
+            status = self._run_calls(list(calls), emit)
+            if status == "stopped":
+                self._stopped(emit)
+            if status != "done":
+                return  # paused for confirmation, or stopped
         emit({"type": "notice", "text": f"Stopped after {max_steps} tool steps. Ask me to continue if needed."})
 
-    def _run_calls(self, calls: list[dict], emit) -> bool:
-        """Run tool calls in order. Returns False if paused waiting for the user's OK."""
+    def _stopped(self, emit, partial: str = "") -> None:
+        """The user pressed Stop: keep what was written so far, and tell the model it was cut off."""
+        note = "[The user stopped this reply before it finished.]"
+        self.messages.append({"role": "assistant", "content": f"{partial}\n\n{note}" if partial else note})
+        if partial:
+            emit({"type": "answer", "text": partial, "model": self.llm_cfg()["model"], "stopped": True})
+        else:
+            emit({"type": "notice", "text": "Stopped."})
+
+    def _run_calls(self, calls: list[dict], emit) -> str:
+        """Run tool calls in order. Returns "done", "paused" (waiting for the user's OK) or "stopped"."""
         while calls:
             name, args = _parse_call(calls[0])
+            if self.ctx.cancel.cancelled:
+                for call in calls:
+                    self.messages.append({"role": "tool", "tool_name": _parse_call(call)[0],
+                                          "content": "Not run: the user pressed Stop."})
+                return "stopped"
             entry = tools.TOOLS.get(name)
             if entry and entry["confirm"] and self.ask is None and self._decision is None:
                 try:
@@ -149,23 +222,25 @@ class Agent:
                     calls.pop(0)
                     continue
                 self.pending = calls
-                emit({"type": "confirm", "prompt": prompt})
-                return False
+                emit({"type": "confirm", "label": tools.LABELS.get(name, name), "prompt": prompt})
+                return "paused"
 
             decision, self._decision = self._decision, None
+            info = tools.describe(name, args)
             if decision is False and entry and entry["confirm"]:
-                emit({"type": "step", "text": f"✕ Cancelled: {tools.describe_call(name, args)}"})
+                emit({"type": "step", "kind": "cancelled", "label": "Cancelled", "detail": info["label"],
+                      "text": f"Cancelled: {info['text']}"})
                 self._record(name, "CANCELLED BY THE USER: they clicked Cancel, so this was not run. Nothing "
                              "is broken (the internet and tools are fine). Acknowledge it in one short "
                              "sentence and offer a different way to help; don't suggest running it again.", emit)
                 calls.pop(0)
                 continue
             ask = self.ask or (lambda _p: bool(decision))
-            emit({"type": "step", "text": tools.describe_call(name, args)})
+            emit({"type": "step", **info})
             result = tools.run(self.ctx, name, args, ask, lambda line: emit({"type": "output", "text": line}))
             self._record(name, result, emit)
             calls.pop(0)
-        return True
+        return "done"
 
     def _record(self, name: str, result: str, emit) -> None:
         if result.startswith("Error:"):

@@ -10,9 +10,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import outreach, websearch
@@ -24,6 +25,47 @@ class ToolError(Exception):
     """A problem the model should hear about (bad input, blocked path, ...)."""
 
 
+class Cancel:
+    """The web app's Stop button: set from another thread, checked by the agent loop.
+
+    Long-running work registers a hook (close the model connection, end a command)
+    so stopping takes effect right away instead of at the next check."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._hooks: list = []
+        self._lock = threading.Lock()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def reset(self) -> None:
+        self._event.clear()
+
+    def cancel(self) -> None:
+        self._event.set()
+        with self._lock:
+            hooks = list(self._hooks)
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:
+                pass
+
+    @contextmanager
+    def hook(self, fn):
+        with self._lock:
+            self._hooks.append(fn)
+        try:
+            if self.cancelled:
+                fn()
+            yield
+        finally:
+            with self._lock:
+                self._hooks.remove(fn)
+
+
 @dataclass
 class Context:
     cfg: dict
@@ -31,6 +73,7 @@ class Context:
     searches: int = 0  # web searches used for the current question
     web: bool = False  # running behind the web app (no Explorer windows; downloads instead)
     on_output: object = None  # callable(line) for live output of long tools; None = print
+    cancel: Cancel = field(default_factory=Cancel)
 
     def path(self, key: str) -> Path:
         return (self.repo / self.cfg["paths"][key]).resolve()
@@ -75,21 +118,38 @@ def run_command(ctx: Context, cmd: list[str], cwd: Path) -> tuple[int, str]:
     tail: deque[str] = deque(maxlen=40)
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
+        text=True, encoding="utf-8", errors="replace", start_new_session=sys.platform != "win32",
     )
     try:
-        for line in proc.stdout:
-            if ctx.on_output:
-                ctx.on_output(line.rstrip("\n"))
-            else:
-                sys.stdout.write("   \033[2m│ " + line.rstrip("\n") + "\033[0m\n")
-            if "HF Hub" not in line:
-                tail.append(line.rstrip())
-        proc.wait()
+        with ctx.cancel.hook(lambda: _end_process_tree(proc)):  # Stop button ends the job
+            for line in proc.stdout:
+                if ctx.on_output:
+                    ctx.on_output(line.rstrip("\n"))
+                else:
+                    sys.stdout.write("   \033[2m│ " + line.rstrip("\n") + "\033[0m\n")
+                if "HF Hub" not in line:
+                    tail.append(line.rstrip())
+            proc.wait()
     except KeyboardInterrupt:
-        proc.terminate()
+        _end_process_tree(proc)
         raise
+    if ctx.cancel.cancelled:
+        tail.append("Stopped by the user before it finished.")
     return proc.returncode, "\n".join(tail)
+
+
+def _end_process_tree(proc: subprocess.Popen) -> None:
+    """End a command and everything it started (uv starts Python, which starts ffmpeg...)."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            proc.terminate()
 
 
 # ---------------------------------------------------------------------------
@@ -438,17 +498,30 @@ def export_outreach(ctx: Context) -> str:
 
 # ---------------------------------------------------------------------------
 
-def describe_call(name: str, args: dict) -> str:
-    """One line shown to the user for every tool call."""
+LABELS = {
+    "query_leads": "Lead search", "find_local_businesses": "Find local businesses",
+    "find_creators": "Find creators", "make_clips": "Make clips", "list_clips": "List clips",
+    "open_folder": "Open folder", "web_search": "Web search", "read_page": "Read page",
+    "log_outreach": "Log outreach", "update_lead": "Update lead", "list_outreach": "Outreach list",
+    "outreach_history": "Outreach history", "export_outreach": "Export outreach",
+}
+# Tools that change saved data or start jobs: a reply that used them can't simply be regenerated.
+SIDE_EFFECTS = {"find_local_businesses", "find_creators", "make_clips", "log_outreach",
+                "update_lead", "export_outreach"}
+
+
+def describe(name: str, args: dict) -> dict:
+    """How a tool call is shown: kind (picks the icon), label, detail, and a one-line text."""
     if name == "web_search":
-        return f'🔎 searching: "{args.get("query", "")}"'
-    if name == "read_page":
-        return f"🌐 reading: {args.get('url', '')}"
-    if name in ("log_outreach", "update_lead"):
-        shown = ", ".join(f"{k}={v!r}" for k, v in args.items())
-        return f"📝 {name}({shown})"
-    shown = ", ".join(f"{k}={v!r}" for k, v in args.items())
-    return f"⚙  {name}({shown})"
+        kind, detail = "search", f'"{args.get("query", "")}"'
+    elif name == "read_page":
+        kind, detail = "read", str(args.get("url", ""))
+    else:
+        kind = "write" if name in ("log_outreach", "update_lead") else "tool"
+        detail = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in args.items() if v not in (None, "", []))
+    label = LABELS.get(name, name)
+    return {"kind": kind, "label": label, "detail": detail,
+            "text": f"{label}: {detail}" if detail else label}
 
 
 def run(ctx: Context, name: str, args: dict, ask, on_output=None) -> str:

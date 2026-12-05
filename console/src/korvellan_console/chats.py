@@ -28,6 +28,9 @@ def connect(db_path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(chats)")}
+    if "model" not in cols:  # added after the first version
+        con.execute("ALTER TABLE chats ADD COLUMN model TEXT")
     return con
 
 
@@ -37,32 +40,46 @@ def _title(log: list[dict]) -> str:
     return first[:60] + ("…" if len(first) > 60 else "")
 
 
-def save(db_path: Path, cid: str, messages: list[dict], log: list[dict]) -> None:
+def save(db_path: Path, cid: str, messages: list[dict], log: list[dict], model: str | None = None) -> None:
     if not any(e.get("type") == "user" for e in log):
         return  # nothing worth keeping yet
     now = datetime.now().isoformat(timespec="seconds")
     con = connect(db_path)
     try:
         con.execute(
-            "INSERT INTO chats (id, title, created, updated, messages, log) VALUES (?,?,?,?,?,?) "
+            "INSERT INTO chats (id, title, created, updated, messages, log, model) VALUES (?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated = excluded.updated, "
-            "messages = excluded.messages, log = excluded.log",
+            "messages = excluded.messages, log = excluded.log, model = excluded.model",
             (cid, _title(log), now, now, json.dumps(messages, ensure_ascii=False),
-             json.dumps(log, ensure_ascii=False)))
+             json.dumps(log, ensure_ascii=False), model))
         con.commit()
     finally:
         con.close()
 
 
-def load(db_path: Path, cid: str) -> tuple[list[dict], list[dict]] | None:
+def load(db_path: Path, cid: str) -> tuple[list[dict], list[dict], str | None] | None:
+    """Return (messages, log, model) for a saved chat, or None."""
     if not db_path.exists():
         return None
     con = connect(db_path)
     try:
-        row = con.execute("SELECT messages, log FROM chats WHERE id = ?", (cid,)).fetchone()
+        row = con.execute("SELECT messages, log, model FROM chats WHERE id = ?", (cid,)).fetchone()
     finally:
         con.close()
-    return (json.loads(row["messages"]), json.loads(row["log"])) if row else None
+    return (json.loads(row["messages"]), json.loads(row["log"]), row["model"]) if row else None
+
+
+def delete(db_path: Path, cid: str) -> bool:
+    """Remove a saved chat (the user asked to, from the web app). True if it existed."""
+    if not db_path.exists():
+        return False
+    con = connect(db_path)
+    try:
+        cur = con.execute("DELETE FROM chats WHERE id = ?", (cid,))
+        con.commit()
+        return cur.rowcount > 0
+    finally:
+        con.close()
 
 
 def recent(db_path: Path, limit: int = 50, text: str | None = None) -> list[dict]:
@@ -70,7 +87,7 @@ def recent(db_path: Path, limit: int = 50, text: str | None = None) -> list[dict
         return []
     con = connect(db_path)
     try:
-        sql, args = "SELECT id, title, updated FROM chats", []
+        sql, args = "SELECT id, title, updated, model FROM chats", []
         if text:
             sql += " WHERE title LIKE ? OR log LIKE ?"
             args += [f"%{text}%"] * 2

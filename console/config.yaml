@@ -2,7 +2,7 @@
 # Model names and endpoints live here (not in code) so they can move between GPUs/machines.
 
 llm:
-  base_url: http://localhost:11434   # Ollama (native API)
+  base_url: http://127.0.0.1:11434   # Ollama (native API). Not "localhost": on Windows that tries IPv6 first and adds ~2 s to every call
   model: qwen3.5:27b                 # runs on the R9700
   context_tokens: 32768              # room for web pages and lead lists
   think: false                       # true = reasons before each step (slower, sometimes smarter)
@@ -20,7 +20,8 @@ search:
 
 # Web app (uv run korvellan-web). It's meant to live on the home server; until then it runs here.
 web:
-  host: 127.0.0.1                    # this computer only. 0.0.0.0 = whole home network (add a login first)
+  host: 127.0.0.1                    # this computer only. 0.0.0.0 = home network too (needs a password:
+                                     #   uv run korvellan-web --set-password)
   port: 8800
 
 # The workstation that does the heavy lifting (Ollama on the R9700, clipper on the 5070).
@@ -38,3 +39,4 @@ paths:
   video_pipeline: video-pipeline
   outreach_db: console/data/outreach.db   # contacts + history (gitignored; exports go next to it)
   chats_db: console/data/chats.db         # saved chats (gitignored). On the server: its data pool
+  auth_file: console/data/auth.json       # login password hash + cookie secret (gitignored)
