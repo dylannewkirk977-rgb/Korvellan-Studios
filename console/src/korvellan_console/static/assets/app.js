@@ -379,7 +379,7 @@ function renderTopbar() {
 function chatTitle() {
   const first = $(".msg-user", thread);
   if (!first) return "";
-  const t = first.textContent.replace(/\s+/g, " ").trim();
+  const t = first.textContent.replace(/\s+/g, " ").trim() || ($(".msg-image", first) ? "Image" : "");
   return t.length > 60 ? t.slice(0, 60) + "…" : t;
 }
 
@@ -468,17 +468,20 @@ function chatMenu(anchor) {
   });
 }
 
-/* A yes/no question in a small dialog; resolves true when confirmed. */
-function confirmDialog(title, text, okLabel = "OK") {
+/* A yes/no question in a small dialog; resolves true when confirmed.
+   With `check` (a label), it also shows a checkbox and resolves {checked} or false. */
+function confirmDialog(title, text, okLabel = "OK", check = null) {
   return new Promise(resolve => {
     const d = el(`<dialog class="modal" aria-label="${esc(title)}">
-      <div class="confirm-body"><h2>${esc(title)}</h2><p></p></div>
+      <div class="confirm-body"><h2>${esc(title)}</h2><p></p>
+        ${check ? `<label class="check-row"><input type="checkbox"><span></span></label>` : ""}</div>
       <div class="confirm-actions"><button class="btn" data-no>Cancel</button><button class="btn btn-danger" data-yes>${esc(okLabel)}</button></div>
     </dialog>`);
     $("p", d).textContent = text;
+    if (check) $(".check-row span", d).textContent = check;
     document.body.appendChild(d);
     let answer = false;
-    d.addEventListener("close", () => { d.remove(); resolve(answer); });
+    d.addEventListener("close", () => { d.remove(); resolve(answer && check ? { checked: $(".check-row input", d).checked } : answer); });
     d.addEventListener("click", e => { if (e.target === d) d.close(); });
     $("[data-no]", d).addEventListener("click", () => d.close());
     $("[data-yes]", d).addEventListener("click", () => { answer = true; d.close(); });
@@ -533,8 +536,6 @@ function showShortcuts() {
   d.addEventListener("click", e => { if (e.target === d || e.target.closest("[data-close]")) d.close(); });
   d.showModal();
 }
-$$("[data-kbd=new]").forEach(k => k.textContent = `${MOD}⇧O`);
-$$("[data-kbd=search]").forEach(k => k.textContent = `${MOD}K`);
 
 /* ============================================================ chat: Markdown */
 function inline(s) {
@@ -608,6 +609,7 @@ function renderMd(node, text) {
 /* ============================================================ chat: thread */
 const thread = $("#thread-inner"), threadBox = $("#thread"), chatView = $("#view-chat");
 const input = $("#input"), sendBtn = $("#send-btn");
+let attached = [];   // images waiting in the composer: [{url: data URL}]
 let T = null;           // the assistant turn being built: { el, activity, steps, count, labels, output, draft, text }
 let thinking = null;    // the live "Thinking…" line
 let renderQueued = false;
@@ -616,10 +618,40 @@ const STEP_ICON = { search: "search", read: "globe", write: "pencil-line", tool:
 const LEGACY = [[/^🔎\s*/, "search"], [/^🌐\s*/, "read"], [/^📝\s*/, "write"], [/^⚙️?\s*/, "tool"], [/^✕\s*/, "cancelled"]];
 
 function setEmpty(empty) { chatView.toggleAttribute("data-empty", empty); measureDock(); }
+/* Auto-scroll while a reply streams, but only while the reader is "following". Scrolling up by
+   any means (wheel, swipe, scrollbar, keys) stops following; getting back to the bottom, the ↓
+   button, or sending a message starts it again. Decided by what the user does, not by distance
+   from the bottom, so a small scroll up isn't yanked back down. */
+let follow = true;
 function nearBottom() { return threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 120; }
-function scrollToEnd(force = true) { if (force || nearBottom()) threadBox.scrollTop = threadBox.scrollHeight; }
-threadBox.addEventListener("scroll", () => { $("#to-bottom").hidden = nearBottom(); }, { passive: true });
-$("#to-bottom").addEventListener("click", () => { threadBox.scrollTo({ top: threadBox.scrollHeight, behavior: "smooth" }); });
+const atEnd = () => threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 6;
+function scrollToEnd(force = true) {
+  if (force) follow = true;
+  if (follow) threadBox.scrollTop = threadBox.scrollHeight;
+  else $("#to-bottom").hidden = nearBottom();   // new text arrived below: offer the jump down
+}
+threadBox.addEventListener("scroll", () => {
+  if (userScrolling && atEnd()) follow = true;   // the reader came back down
+  $("#to-bottom").hidden = nearBottom();
+}, { passive: true });
+let userScrolling = false, scrollIdle;
+function userScroll(up) {
+  userScrolling = true;
+  clearTimeout(scrollIdle);
+  scrollIdle = setTimeout(() => { userScrolling = false; }, 800);   // covers momentum scrolling
+  if (up) follow = false;
+  else if (atEnd()) follow = true;
+}
+threadBox.addEventListener("wheel", e => userScroll(e.deltaY < 0), { passive: true });
+let touchY = 0;
+threadBox.addEventListener("touchstart", e => { touchY = e.touches[0].clientY; }, { passive: true });
+threadBox.addEventListener("touchmove", e => { const y = e.touches[0].clientY; userScroll(y > touchY); touchY = y; }, { passive: true });
+threadBox.addEventListener("pointerdown", e => { if (e.target === threadBox) userScroll(true); });   // the scrollbar
+threadBox.addEventListener("keydown", e => {
+  if (["ArrowUp", "PageUp", "Home"].includes(e.key)) userScroll(true);
+  if (["ArrowDown", "PageDown", "End", " "].includes(e.key)) userScroll(false);
+});
+$("#to-bottom").addEventListener("click", () => { follow = true; threadBox.scrollTo({ top: threadBox.scrollHeight, behavior: "smooth" }); });
 
 /* The composer floats over the thread; the thread leaves room for it at the bottom. */
 function measureDock() { chatView.style.setProperty("--dock-h", $("#dock").offsetHeight + 16 + "px"); }
@@ -633,9 +665,21 @@ function newTurn() {
 }
 const turn = () => T || newTurn();
 
-function addUser(text) {
+/* images: data: URLs (just sent) or saved names (<chat id>/<file>) from a saved chat. */
+function addUser(text, images = []) {
   setEmpty(false);
-  thread.appendChild(el(`<div class="msg-user"></div>`)).textContent = text;
+  const node = thread.appendChild(el(`<div class="msg-user"></div>`));
+  if (images.length) {
+    node.classList.add("has-images");
+    const box = node.appendChild(el(`<div class="msg-images"></div>`));
+    for (const src of images) {
+      const url = src.startsWith("data:") ? src : "/api/uploads/" + src.split("/").map(encodeURIComponent).join("/");
+      const b = box.appendChild(el(`<button type="button" class="msg-image" aria-label="Open image"><img alt="Attached image" loading="lazy"></button>`));
+      $("img", b).src = url;
+      b.addEventListener("click", () => openImage(url));
+    }
+  }
+  if (text) node.appendChild(el(`<div class="msg-text"></div>`)).textContent = text;
   T = null;
   if (S.view === "chat") $("#title").textContent = chatTitle();
 }
@@ -752,9 +796,8 @@ function onDelta(text) {
     requestAnimationFrame(() => {
       renderQueued = false;
       if (!T?.draft) return;
-      const stick = nearBottom();
       renderMd(T.draft, T.text);
-      if (stick) scrollToEnd();
+      scrollToEnd(false);
     });
   }
 }
@@ -784,7 +827,7 @@ function addAnswer(ev) {
 /* One place that turns an event (live or from a saved chat) into the page. */
 function handle(ev, live = false) {
   switch (ev.type) {
-    case "user": addUser(ev.text); break;
+    case "user": addUser(ev.text, ev.images || []); break;
     case "action": resolveConfirm(ev.approved ?? !/cancel/i.test(ev.text)); break;
     case "delta": onDelta(ev.text); break;
     case "step": addStep(ev); break;
@@ -842,7 +885,7 @@ function firstReplyHint() {
 function updateSend() {
   sendBtn.classList.toggle("stop", S.busy);
   sendBtn.innerHTML = S.busy ? icon(S.stopping ? "loader-circle" : "square", S.stopping ? "spin" : "") : icon("arrow-up");
-  sendBtn.disabled = S.busy ? S.stopping : !input.value.trim();
+  sendBtn.disabled = S.busy ? S.stopping : !input.value.trim() && !attached.length;
   sendBtn.title = sendBtn.ariaLabel = S.busy ? (S.stopping ? "Stopping…" : "Stop (Esc)") : "Send (Enter)";
 }
 
@@ -857,11 +900,10 @@ async function run(path, body) {
         S.waiting = ev.waiting; S.canRegenerate = ev.can_regenerate;
         return;
       }
-      const stick = nearBottom();
       if (ev.type === "error" && !String(ev.text).startsWith("Error:")) failed = true;
       handle(ev, true);
       if (S.busy && !["confirm", "answer", "delta"].includes(ev.type) && !thinking) setThinking("Thinking");
-      if (stick) scrollToEnd();
+      scrollToEnd(false);
     });
   } catch (e) {
     failed = true;
@@ -879,15 +921,93 @@ async function run(path, body) {
 }
 
 async function send(text) {
+  const fromBox = text === undefined;
   text = (text ?? input.value).trim();
-  if (!text || S.busy) return;
-  input.value = ""; autosize(); updateSend();
+  const images = fromBox ? attached.map(a => a.url) : [];
+  if ((!text && !images.length) || S.busy) return;
+  if (images.length && pickedModel() && !pickedModel().vision) {
+    toast(`${S.pick} can't see images. Pick a model marked with the image icon.`, "bad");
+    return;
+  }
+  input.value = ""; autosize();
+  if (fromBox) { attached = []; renderAttachments(); }
+  updateSend();
   const model = S.models.length ? S.pick : undefined;
   if (model && S.chatModel && model !== S.chatModel) addDivider(`Switched to ${model}`);
-  addUser(text);
+  addUser(text, images);
   S.canRegenerate = false; markLastTurn();
-  await run("/api/chat", { cid: S.cid, message: text, model });
+  await run("/api/chat", { cid: S.cid, message: text, model, images });
   if (model) S.chatModel = model;
+}
+
+/* ---- attached images: button, paste, drag and drop. Shrunk in the page (longest side 1600 px,
+   JPEG) so they upload fast from a phone and stay a sensible size for the model. */
+const MAX_ATTACH = 4, MAX_SIDE = 1600;
+function pickedModel() { return S.models.find(m => m.name === S.pick); }
+
+async function shrinkImage(file) {
+  let img;
+  try { img = await createImageBitmap(file); }
+  catch {
+    img = await new Promise((ok, bad) => {
+      const i = new Image(), u = URL.createObjectURL(file);
+      i.onload = () => { URL.revokeObjectURL(u); ok(i); };
+      i.onerror = () => { URL.revokeObjectURL(u); bad(new Error("unreadable")); };
+      i.src = u;
+    });
+  }
+  const w = img.width, h = img.height, k = Math.min(1, MAX_SIDE / Math.max(w, h));
+  const c = Object.assign(document.createElement("canvas"), { width: Math.round(w * k), height: Math.round(h * k) });
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);   // transparent PNGs get a white background
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.88);
+}
+async function addFiles(files) {
+  const imgs = [...files].filter(f => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
+  if (!imgs.length) return;
+  if (pickedModel() && !pickedModel().vision) { toast(`${S.pick} can't see images. Pick another model first.`, "bad"); return; }
+  const room = MAX_ATTACH - attached.length;
+  if (imgs.length > room) toast(`Up to ${MAX_ATTACH} images per message.`, "info");
+  for (const f of imgs.slice(0, Math.max(0, room))) {
+    try { attached.push({ url: await shrinkImage(f) }); }
+    catch { toast(`Couldn't read ${f.name || "that image"}. Try a JPEG or PNG.`, "bad"); }
+  }
+  renderAttachments();
+  input.focus();
+}
+function renderAttachments() {
+  const box = $("#attachments");
+  box.hidden = !attached.length;
+  box.innerHTML = attached.map((a, i) => `<div class="att"><img src="${a.url}" alt="Image ${i + 1}">
+    <button type="button" class="att-x" data-i="${i}" aria-label="Remove image ${i + 1}">${icon("x")}</button></div>`).join("");
+  $$(".att-x", box).forEach(b => b.addEventListener("click", () => { attached.splice(+b.dataset.i, 1); renderAttachments(); }));
+  updateSend(); measureDock();
+}
+function renderAttachButton() {
+  const m = pickedModel(), ok = !m || m.vision;
+  const b = $("#attach-btn");
+  b.disabled = !ok;
+  b.title = ok ? "Attach images (or paste / drop them)" : `${m.name} can't see images`;
+}
+$("#attach-btn").addEventListener("click", () => $("#file-input").click());
+$("#file-input").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+input.addEventListener("paste", e => {
+  const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+const dock = $("#dock");
+dock.addEventListener("dragover", e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); dock.classList.add("dropping"); } });
+dock.addEventListener("dragleave", e => { if (!dock.contains(e.relatedTarget)) dock.classList.remove("dropping"); });
+dock.addEventListener("drop", e => { e.preventDefault(); dock.classList.remove("dropping"); addFiles(e.dataTransfer.files); });
+
+function openImage(url) {
+  const d = el(`<dialog class="lightbox" aria-label="Image"><img alt="Attached image"><button class="icon-btn lb-x" aria-label="Close">${icon("x")}</button></dialog>`);
+  $("img", d).src = url;
+  document.body.appendChild(d);
+  d.addEventListener("close", () => d.remove());
+  d.addEventListener("click", () => d.close());
+  d.showModal();
 }
 async function confirmStep(approved) {
   if (S.busy) return;
@@ -1022,6 +1142,7 @@ function renderModelButton() {
   $("#model-dot").hidden = !loaded;
   $("#model-dot").className = "dot ok";
   $("#model-btn").title = `Model: ${pick}${loaded ? " (in memory)" : ""}`;
+  renderAttachButton();
 }
 $("#model-btn").addEventListener("click", e => {
   const online = S.status?.workstation.online;
@@ -1029,7 +1150,7 @@ $("#model-btn").addEventListener("click", e => {
     const mem = loadedInfo(m.name);
     return `<button type="button" class="menu-item" role="option" aria-checked="${m.name === S.pick}" data-model="${esc(m.name)}">
       ${icon("cpu")}<span class="t"><div class="t1 mono">${esc(m.name)}</div>
-      <div class="t2">${esc([m.params, m.size_gb + " GB"].filter(Boolean).join(" · "))}${m.default ? ' · <span>default</span>' : ""}${mem ? ` · <span style="color:var(--ok)">in memory</span>` : ""}</div></span>
+      <div class="t2">${esc([m.params, m.size_gb + " GB"].filter(Boolean).join(" · "))}${m.vision ? ` · <span class="sees" title="Can see images">${icon("image", "i-xs")}images</span>` : ""}${m.default ? ' · <span>default</span>' : ""}${mem ? ` · <span style="color:var(--ok)">in memory</span>` : ""}</div></span>
       ${icon("check", "check")}</button>`;
   }).join("");
   const node = popover(e.currentTarget, `
@@ -1265,7 +1386,9 @@ function renderClipVideos({ jobs, videos }) {
     keep.delete(v.video);
     if (!g) g = el(`<section class="clip-group"><header class="cg-head"></header><div class="clip-grid"></div></section>`);
     g.dataset.video = v.video;
+    g.dataset.state = v.state;
     $(".cg-head", g).innerHTML = clipGroupHead(v);
+    $("[data-video-menu]", g)?.addEventListener("click", e => videoMenu(e.currentTarget, v));
     syncClipCards($(".clip-grid", g), v);
     if (prev ? prev.nextElementSibling !== g : box.firstElementChild !== g) prev ? prev.after(g) : box.prepend(g);
     prev = g;
@@ -1283,7 +1406,46 @@ function clipGroupHead(v) {
       : v.has_transcript ? "Transcribed; no moments picked yet." : "Nothing saved yet.";
     note = `<p class="cg-note">${where} To finish it, ask the chat to clip the same video again; finished steps are reused.</p>`;
   }
-  return `<div class="cg-title"><h2 title="${esc(v.video)}">${esc(v.video)}</h2><div class="cg-meta">${meta}</div>${note}</div>${state}`;
+  const menu = v.state === "working" ? ""
+    : `<button class="icon-btn" data-video-menu aria-haspopup="menu" aria-label="Options for this video" title="Options">${icon("ellipsis")}</button>`;
+  return `<div class="cg-title"><h2 title="${esc(v.video)}">${esc(v.video)}</h2><div class="cg-meta">${meta}</div>${note}</div>${state}${menu}`;
+}
+
+/* Deleting removes the files from this computer (asks first). A playing clip is unloaded first,
+   since Windows won't delete a file that's still being streamed. */
+function unloadVideos(scope) {
+  $$("video", scope).forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); });
+}
+function videoMenu(anchor, v) {
+  const node = popover(anchor, `<button class="menu-item danger" data-delete>${icon("trash-2")}<span class="t">Delete video and its clips</span></button>`, { width: 240, align: "end" });
+  if (!node) return;
+  node.setAttribute("role", "menu");
+  $("[data-delete]", node).addEventListener("click", async () => {
+    closePopover(false);
+    const n = v.rendered;
+    const res = await confirmDialog("Delete this video's clips?",
+      `“${v.video}”: ${n ? `${n} clip${n === 1 ? "" : "s"}, ` : ""}the transcript and the picks will be deleted from this computer for good.`,
+      "Delete", v.download ? `Also delete the downloaded original (${v.download.size_mb ? v.download.size_mb.toLocaleString() + " MB" : "under 1 MB"}). Without it, clipping this video again downloads it again.` : null);
+    if (!res) return;
+    const group = $$(".clip-group").find(g => g.dataset.video === v.video);
+    if (group) unloadVideos(group);
+    try {
+      await api(`/api/clips/${encodeURIComponent(v.video)}${res.checked ? "?source=true" : ""}`, { method: "DELETE" });
+      toast(res.checked ? "Video, clips and download deleted." : "Video and clips deleted.");
+    } catch (e) { toast(e.message, "bad"); }
+    loadClips();
+  });
+}
+async function deleteClip(v, c, card) {
+  if (!(await confirmDialog("Delete this clip?",
+    c.file ? `“${c.title}” will be deleted from this computer for good. The other clips from this video stay.`
+      : `“${c.title}” isn't rendered. It will be removed from this video's clips, so clipping the video again won't render it.`, "Delete"))) return;
+  unloadVideos(card);
+  try {
+    await api(`/api/clips/${encodeURIComponent(v.video)}/clip/${c.rank}`, { method: "DELETE" });
+    toast("Clip deleted.");
+  } catch (e) { toast(e.message, "bad"); }
+  loadClips();
 }
 
 function syncClipCards(grid, v) {
@@ -1322,6 +1484,11 @@ function clipCard(v, c) {
     </div>
   </article>`);
   $(".clip-actions", card).appendChild(copyButton(() => c.title, "Copy title"));
+  {
+    const del = el(`<button class="icon-btn clip-del" title="Delete clip" aria-label="Delete clip">${icon("trash-2", "i-sm")}</button>`);
+    del.addEventListener("click", () => deleteClip(v, c, card));
+    $(".clip-actions", card).appendChild(del);
+  }
   const video = $("video", card);
   if (video) {
     lazyVideo ? lazyVideo.observe(video) : (video.src = video.dataset.src);

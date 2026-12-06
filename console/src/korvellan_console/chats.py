@@ -35,7 +35,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 
 def _title(log: list[dict]) -> str:
-    first = next((e["text"] for e in log if e.get("type") == "user"), "New chat")
+    first = next((e["text"] or "Image" for e in log if e.get("type") == "user"), "New chat")
     first = " ".join(first.split())
     return first[:60] + ("…" if len(first) > 60 else "")
 

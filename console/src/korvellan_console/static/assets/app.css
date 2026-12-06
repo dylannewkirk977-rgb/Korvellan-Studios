@@ -219,7 +219,6 @@ textarea.input { height: auto; min-height: 76px; padding: 8px 10px; resize: vert
 }
 .sb-new:hover { background: var(--bg-3); border-color: var(--line-3); }
 .sb-new .lbl { flex: 1; }
-.sb-new kbd { background: transparent; }
 
 .nav { display: flex; flex-direction: column; gap: 1px; margin: 10px 0 4px; }
 .nav-item {
@@ -239,8 +238,6 @@ textarea.input { height: auto; min-height: 76px; padding: 8px 10px; resize: vert
 .sb-search { margin: 2px 2px 4px; }
 .sb-search .input { height: 30px; background: transparent; border-color: var(--line); font-size: 12.5px; }
 .sb-search .input:focus { background: var(--bg-1); }
-.sb-search kbd { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; }
-.sb-search .input:focus ~ kbd, .sb-search .input:not(:placeholder-shown) ~ kbd { display: none; }
 .history { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px 6px; }
 .h-group { font-size: 11px; font-weight: 500; color: var(--text-3); padding: 10px 10px 3px; }
 .h-item {
@@ -270,7 +267,7 @@ textarea.input { height: auto; min-height: 76px; padding: 8px 10px; resize: vert
   .app[data-collapsed] .sidebar { padding-left: 8px; padding-right: 8px; align-items: center; }
   .app[data-collapsed] .sb-head { flex-direction: column; height: auto; gap: 8px; padding: 0; }
   .app[data-collapsed] .brand { flex: none; }
-  .app[data-collapsed] :is(.brand-name, .sb-new .lbl, .sb-new kbd, .nav-item .lbl, .sb-section, .sb-row .t, .sb-row > .i) { display: none; }
+  .app[data-collapsed] :is(.brand-name, .sb-new .lbl, .nav-item .lbl, .sb-section, .sb-row .t, .sb-row > .i) { display: none; }
   .app[data-collapsed] .sb-new { width: 36px; padding: 0; justify-content: center; }
   .app[data-collapsed] .nav-item { width: 36px; padding: 0; justify-content: center; }
   .app[data-collapsed] .nav-item .count { position: absolute; top: 3px; right: 2px; min-width: 15px; height: 15px; font-size: 10px; padding: 0 3px; background: var(--accent); color: var(--accent-fg); }
@@ -687,7 +684,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 
 /* Touch screens: no keyboard hints; compact row actions on phones. */
 @media (hover: none), (pointer: coarse) {
-  kbd[data-kbd], .composer-bar .hint { display: none; }
+  .composer-bar .hint { display: none; }
 }
 @media (max-width: 640px) {
   td.act .btn .lbl { display: none; }
@@ -781,3 +778,36 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
   .clip-jobs .panel-head .n { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .busy-dot, .job-steps .now { animation: none; } }
+
+/* -------------------------------------------------------------------- attached images */
+.i-xs { width: 12px; height: 12px; }
+.attach-btn { width: 30px; height: 30px; flex: none; }
+.attach-btn:disabled { opacity: .35; pointer-events: none; }
+.attachments { display: flex; gap: 8px; padding: 12px 14px 0; overflow-x: auto; }
+.att { position: relative; flex: none; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line-2); background: var(--bg-3); }
+.att img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-x {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(9, 9, 11, .72); color: #fff;
+}
+.att-x .i { width: 12px; height: 12px; }
+.dock.dropping .composer { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md); }
+.sees { display: inline-flex; align-items: center; gap: 3px; }
+
+/* With images, the pictures stand on their own (right-aligned) and only the text gets a bubble. */
+.msg-user.has-images { padding: 0; background: none; border: 0; border-radius: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.msg-user.has-images .msg-text { padding: 9px 14px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 18px 18px 6px 18px; }
+.msg-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.msg-image { padding: 0; border: 0; background: none; border-radius: 12px; overflow: hidden; cursor: zoom-in; }
+.msg-image img { display: block; max-width: 240px; max-height: 240px; object-fit: cover; border-radius: 12px; }
+.msg-images .msg-image:only-child img { max-width: min(320px, 100%); max-height: 320px; }
+.lightbox { padding: 0; border: 0; background: transparent; max-width: 96vw; max-height: 94vh; overflow: visible; }
+.lightbox::backdrop { background: rgba(0, 0, 0, .82); }
+.lightbox img { display: block; max-width: 96vw; max-height: 94vh; border-radius: 8px; }
+.lb-x { position: fixed; top: 14px; right: 14px; width: 36px; height: 36px; background: rgba(9, 9, 11, .7); color: #fff; border-radius: 50%; }
+@media (max-width: 640px) { .msg-image img { max-width: 150px; max-height: 150px; } }
+.clip-group[data-state="working"] .clip-del { display: none; }
+.clip-del:hover { color: var(--bad); }
+.cg-head > .icon-btn { margin-top: -3px; flex: none; }
+.check-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.check-row input { margin: 2px 0 0; accent-color: var(--bad); flex: none; }

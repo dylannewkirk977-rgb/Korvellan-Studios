@@ -8,14 +8,18 @@ Until the server is ready it runs on the workstation itself.
 
 Run:  uv run korvellan-web     then open http://localhost:8800
 """
+import base64
+import binascii
 import hashlib
 import json
 import queue
 import re
+import secrets
+import shutil
 import socket
 import threading
-import urllib.request
 import time
+import urllib.request
 from datetime import date, datetime
 from pathlib import Path
 
@@ -23,6 +27,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+import yaml
 
 from . import REPO, auth, chats, load_config, outreach, tools
 from .agent import Agent, system_message
@@ -167,6 +173,7 @@ def get_conv(cid: str) -> dict:
             if saved:
                 agent.messages, log, agent.model = saved
                 agent.messages[0] = system_message()  # today's date, current instructions
+            agent.image_dir = uploads_dir()
             conversations[cid] = {"agent": agent, "log": log, "busy": threading.Lock()}
         return conversations[cid]
 
@@ -214,8 +221,67 @@ def stream(cid: str, conv: dict, work) -> StreamingResponse:
 
 class ChatIn(BaseModel):
     cid: str
-    message: str
+    message: str = ""
     model: str | None = None
+    images: list[str] = []   # attached pictures, as data: URLs (the page shrinks them first)
+
+
+# Attached images are saved next to the chats database (data/uploads/<chat id>/), so they stay
+# out of git and move with the chats. The model gets them as base64 when it's asked.
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 12_000_000
+IMAGE_NAME = re.compile(r"[0-9a-f]{16}\.(jpg|png|webp)")
+CID = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+
+def uploads_dir() -> Path:
+    return chats_db().parent / "uploads"
+
+
+def _image_type(raw: bytes) -> str | None:
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def save_images(cid: str, data_urls: list[str]) -> list[str]:
+    """Check and save attached images; returns their names (<chat id>/<random>.<ext>)."""
+    if len(data_urls) > MAX_IMAGES:
+        raise HTTPException(400, f"Attach up to {MAX_IMAGES} images per message.")
+    decoded = []
+    for d in data_urls:
+        try:
+            raw = base64.b64decode(d.split(",", 1)[1] if d.startswith("data:") else d, validate=True)
+        except (binascii.Error, ValueError, IndexError):
+            raise HTTPException(400, "An attached image couldn't be read.")
+        ext = _image_type(raw)
+        if not ext:
+            raise HTTPException(400, "Attach JPEG, PNG or WebP images.")
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise HTTPException(400, "An attached image is too large.")
+        decoded.append((raw, ext))
+    folder = uploads_dir() / cid
+    names = []
+    for raw, ext in decoded:
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"{secrets.token_hex(8)}.{ext}"
+        (folder / name).write_bytes(raw)
+        names.append(f"{cid}/{name}")
+    return names
+
+
+@app.get("/api/uploads/{cid}/{name}")
+def uploaded_image(cid: str, name: str):
+    if not CID.fullmatch(cid) or not IMAGE_NAME.fullmatch(name):
+        raise HTTPException(404)
+    path = uploads_dir() / cid / name
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 class ConfirmIn(BaseModel):
@@ -242,18 +308,26 @@ def use_model(conv: dict, model: str | None) -> None:
 def chat(body: ChatIn):
     conv = get_conv(body.cid)
     text = body.message.strip()
-    if not text:
+    if not text and not body.images:
         raise HTTPException(400, "empty message")
     if conv["busy"].locked():
         raise HTTPException(409, "Still working on the last message.")
     agent = conv["agent"]
+    if body.images:
+        model = body.model or agent.model or cfg["llm"]["model"]
+        info = next((m for m in chat_models() if m["name"] == model), None)
+        if info and not info["vision"]:
+            raise HTTPException(400, f"{model} can't see images. Pick a model that can (the picker marks them).")
     use_model(conv, body.model)
-    conv["log"].append({"type": "user", "text": text})
+    images = save_images(body.cid, body.images) if body.images else []
+    conv["log"].append({"type": "user", "text": text, **({"images": images} if images else {})})
+    if images and not text:
+        text = "(The user sent the attached image without a message. Describe it briefly and ask what they'd like to know.)"
 
     def work(emit):
         checkpoint = len(agent.messages)
         try:
-            agent.ask_question(text, emit)
+            agent.ask_question(text, emit, images)
         except Exception:
             del agent.messages[checkpoint:]  # forget a question that failed
             raise
@@ -319,8 +393,8 @@ def chat_list(text: str | None = None, limit: int = 50):
 
 @app.delete("/api/chat/{cid}")
 def chat_delete(cid: str):
-    """Delete a saved chat. Only chats: outreach it logged stays in the outreach database."""
-    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", cid or ""):
+    """Delete a saved chat and its attached images. Outreach it logged stays in the outreach database."""
+    if not CID.fullmatch(cid or ""):
         raise HTTPException(400, "bad conversation id")
     with conv_lock:
         conv = conversations.get(cid)
@@ -328,6 +402,9 @@ def chat_delete(cid: str):
             raise HTTPException(409, "This chat is still writing a reply. Stop it first.")
         conversations.pop(cid, None)
     chats.delete(chats_db(), cid)
+    folder = uploads_dir() / cid
+    if folder.is_dir() and folder.parent == uploads_dir():
+        shutil.rmtree(folder, ignore_errors=True)
     return {"ok": True}
 
 
@@ -365,6 +442,7 @@ def chat_models() -> list[dict]:
             details = m.get("details", {})
             out.append({"name": m["name"], "size_gb": round(m.get("size", 0) / 1e9, 1),
                         "params": details.get("parameter_size", ""), "thinking": "thinking" in caps,
+                        "vision": "vision" in caps,
                         "default": m["name"] == cfg["llm"]["model"]})
     return sorted(out, key=lambda x: (not x["default"], x["name"]))
 
@@ -462,8 +540,18 @@ def wake():
 CLIP_FILE = re.compile(r"\d{2,}-[a-z0-9-]+\.mp4")
 
 
+def _pipeline_dir(key: str, default: str) -> Path:
+    """input_dir / output_dir from video-pipeline/config.yaml (relative to the pipeline folder)."""
+    root = _ctx().path("video_pipeline")
+    try:
+        value = (yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8")) or {}).get(key) or default
+    except (OSError, yaml.YAMLError):
+        value = default
+    return (root / value).resolve()
+
+
 def clips_dir() -> Path:
-    return _ctx().path("video_pipeline") / "output"
+    return _pipeline_dir("output_dir", "output")
 
 
 def _video_folder(video: str) -> Path:
@@ -475,7 +563,14 @@ def _video_folder(video: str) -> Path:
     return folder
 
 
-def _video_entry(folder: Path, job: dict | None) -> dict:
+def _downloads() -> dict[str, dict]:
+    """Original videos in the pipeline's input folder, by name without extension."""
+    input_dir = _pipeline_dir("input_dir", "input")
+    files = [p for p in input_dir.glob("*") if p.is_file()] if input_dir.is_dir() else []
+    return {p.stem: {"name": p.name, "size_mb": round(p.stat().st_size / 1e6)} for p in files}
+
+
+def _video_entry(folder: Path, job: dict | None, downloads: dict[str, dict]) -> dict:
     clips_json, clip_dir = folder / "clips.json", folder / "clips"
     files = {p.name: p for p in clip_dir.glob("*.mp4")} if clip_dir.is_dir() else {}
     data = {}
@@ -516,7 +611,7 @@ def _video_entry(folder: Path, job: dict | None) -> dict:
         "rendered": rendered,
         "created": data.get("created"),
         "model": data.get("model"),
-        "source_file": Path(data["source"]).name if data.get("source") else None,
+        "download": downloads.get(folder.name),   # the downloaded original in input/, if still there
         "updated": datetime.fromtimestamp(folder.stat().st_mtime).isoformat(timespec="seconds"),
         "clips": clips,
     }
@@ -528,7 +623,8 @@ def clips_list():
     jobs = tools.clip_jobs()
     by_video = {j["video"]: j for j in jobs if j.get("video")}
     folders = [p for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
-    videos = [_video_entry(f, by_video.get(f.name))
+    downloads = _downloads()
+    videos = [_video_entry(f, by_video.get(f.name), downloads)
               for f in sorted(folders, key=lambda p: p.stat().st_mtime, reverse=True)]
     now = time.time()
     return {
@@ -551,6 +647,72 @@ def clip_file(video: str, name: str, download: bool = False):
     if download:
         return FileResponse(path, media_type="video/mp4", filename=name, headers=headers)
     return FileResponse(path, media_type="video/mp4", headers=headers)
+
+
+# Deleting clips: only from the page (the AI's tools still can't delete anything), always after
+# the page has asked. Paths are rebuilt from checked names, never taken from the request.
+
+def _not_while_running(video: str) -> None:
+    if any(j.get("video") == video for j in tools.clip_jobs()):
+        raise HTTPException(409, "The clipper is still working on this video. Stop it first.")
+
+
+def _unlink(path: Path) -> None:
+    """Delete a file, retrying briefly: on Windows a clip that's still streaming is locked."""
+    for _ in range(12):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.25)
+    raise HTTPException(409, f"{path.name} is in use (playing somewhere?). Try again in a moment.")
+
+
+@app.delete("/api/clips/{video}/clip/{rank}")
+def clip_delete(video: str, rank: int):
+    """Delete one clip by its number: its video and caption files (if they still exist) and its
+    entry in clips.json, so it leaves the page and a re-run of the clipper doesn't render it again."""
+    folder = _video_folder(video)
+    _not_while_running(folder.name)
+    clip_dir = folder / "clips"
+    files = [p for p in clip_dir.glob(f"{rank:02d}-*") if p.suffix in (".mp4", ".ass")
+             and re.fullmatch(r"\d{2,}-[a-z0-9-]+", p.stem) and int(p.stem.split("-", 1)[0]) == rank] \
+        if clip_dir.is_dir() else []
+    clips_json = folder / "clips.json"
+    data = json.loads(clips_json.read_text(encoding="utf-8")) if clips_json.is_file() else {}
+    kept = [c for c in data.get("clips", []) if int(c.get("rank", -1)) != rank]
+    if not files and len(kept) == len(data.get("clips", [])):
+        raise HTTPException(404, "That clip doesn't exist.")
+    for p in files:
+        _unlink(p)
+    if len(kept) != len(data.get("clips", [])):
+        data["clips"] = kept
+        tmp = clips_json.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(clips_json)
+    return {"ok": True}
+
+
+@app.delete("/api/clips/{video}")
+def video_delete(video: str, source: bool = False):
+    """Delete everything the clipper saved for a video (transcript, picks, clips); with
+    source=true also the downloaded video in the pipeline's input folder."""
+    folder = _video_folder(video)
+    _not_while_running(folder.name)
+    removed_source = None
+    if source:
+        input_dir = _pipeline_dir("input_dir", "input")
+        for p in input_dir.glob("*"):
+            if p.is_file() and p.stem == folder.name and p.parent == input_dir:
+                _unlink(p)
+                removed_source = p.name
+    for p in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        if p.is_dir():
+            p.rmdir()
+        else:
+            _unlink(p)
+    folder.rmdir()
+    return {"ok": True, "source_deleted": removed_source}
 
 
 # ---------------------------------------------------------------------------

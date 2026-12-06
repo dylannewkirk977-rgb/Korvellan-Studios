@@ -19,8 +19,10 @@ Confirmations: the terminal passes `ask` (asks y/n on the spot). The web app pas
 no `ask`, so the loop pauses at a tool that needs confirming; `resume(approved)`
 continues it. `stop()` (another thread) ends the current reply early.
 """
+import base64
 import json
 from datetime import date, timedelta
+from pathlib import Path
 
 from . import llm, tools
 
@@ -87,6 +89,7 @@ class Agent:
         self.pending: list[dict] | None = None   # tool calls waiting on the user's OK (web)
         self._decision: bool | None = None
         self.model: str | None = None            # per-chat model; None = llm.model from config
+        self.image_dir: Path | None = None       # where a chat's attached images are saved (web)
 
     def llm_cfg(self) -> dict:
         cfg = dict(self.ctx.cfg["llm"])
@@ -104,11 +107,15 @@ class Agent:
 
     # -- public -------------------------------------------------------------
 
-    def ask_question(self, text: str, emit) -> None:
+    def ask_question(self, text: str, emit, images: list[str] | None = None) -> None:
+        """`images`: file names (relative to image_dir) attached to this question."""
         if self.pending is not None:
             # A new message instead of Run/Cancel counts as "no" for the waiting step.
             self._decline_pending()
-        self.messages.append({"role": "user", "content": text + "\n\n" + date_hint()})
+        msg = {"role": "user", "content": text + "\n\n" + date_hint()}
+        if images:
+            msg["image_files"] = list(images)   # saved as names; read only when sent to the model
+        self.messages.append(msg)
         self._start()
         self._loop(emit)
 
@@ -153,6 +160,19 @@ class Agent:
             self.ctx.searches = 0
         self.ctx.cancel.reset()
 
+    def _for_model(self) -> list[dict]:
+        """The messages as Ollama wants them: attached images inlined as base64 ("images")."""
+        if not any("image_files" in m for m in self.messages):
+            return self.messages
+        out = []
+        for m in self.messages:
+            if "image_files" in m:
+                paths = [self.image_dir / f for f in m["image_files"]] if self.image_dir else []
+                m = {k: v for k, v in m.items() if k != "image_files"}
+                m["images"] = [base64.b64encode(p.read_bytes()).decode() for p in paths if p.is_file()]
+            out.append(m)
+        return out
+
     def _last_user(self) -> int | None:
         return next((i for i in range(len(self.messages) - 1, 0, -1) if self.messages[i]["role"] == "user"), None)
 
@@ -170,7 +190,7 @@ class Agent:
             if self.ctx.cancel.cancelled:
                 self._stopped(emit)
                 return
-            msg = llm.chat_stream(cfg, self.messages, tools.schemas_for(self.ctx),
+            msg = llm.chat_stream(cfg, self._for_model(), tools.schemas_for(self.ctx),
                                   on_delta=lambda text: emit({"type": "delta", "text": text}),
                                   cancel=self.ctx.cancel)
             content = msg["content"].strip()

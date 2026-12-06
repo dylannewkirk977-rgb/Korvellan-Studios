@@ -25,7 +25,14 @@ uv run korvellan        # terminal version
 - **Make clips** opens a chat with "Clip this: " typed in; paste the link and send.
 - While a job runs, it shows under **Working now** with its step (download, transcribe, pick, render) and progress, read from the clipper's own output, and the Clips item in the sidebar gets a dot. Clips appear as each one finishes rendering. To stop a job, use Stop in the chat that started it.
 - A video whose run stopped partway is marked **Incomplete**. Ask the chat to clip it again: finished steps (download, transcript, picks) are reused.
-- Files come from `video-pipeline/output/<video>/clips/`. The page only reads them; deleting clips is done in that folder.
+- **Delete a clip** with the trash button on its card. Its video and caption files are deleted from `video-pipeline/output/<video>/clips/`, and it's taken out of the video's picks, so clipping the video again won't bring it back.
+- **Delete a whole video** with the ⋯ button next to its name: its clips, transcript and picks. A checkbox also deletes the downloaded original in `video-pipeline/input/` (it's re-downloaded if you clip that video again).
+- Both ask first, delete for good on every device, and are refused while the clipper is working on that video.
+
+**Images in chat:** attach up to 4 images to a message with the image button in the message box. On a phone it opens your camera or photos; on a computer you can also paste or drag them in. The model sees them along with your question, and follow-up questions can refer back to them. Click a sent image to view it full size.
+- Only models that can see images accept them. The model picker marks them with **images**; your Qwen 3.5 models all can.
+- Images are shrunk in the browser (longest side 1600 px) and saved with your chats in `console/data/uploads/` (kept out of git). Deleting a chat deletes its images.
+- The model is good at the overall picture (what's shown, mood, text on screen) but can get small details wrong, so check anything that matters.
 
 **Chat controls:**
 - **Stop** (the square button, or Esc) ends a reply early and keeps what was written. It also stops a running job like the clipper.
@@ -126,7 +133,7 @@ The console keeps a record of everyone you contact in `console/data/outreach.db`
 
 **When it uses the internet:** each tool comes with a description, and the model picks the one that fits your request. Its instructions say to use the saved data first and to go online only for things that change or aren't stored locally. Every search and page it reads is shown on screen. Searches are capped per question (`max_searches_per_question`), and it ends web answers with a **Sources** list. Check those links: a local model can still overstate what a source says.
 
-**Guardrails (enforced in code):** the model can only use the tools above, and none of them deletes anything. Paths on D: and F: are refused. Folders outside the project can't be opened.
+**Guardrails (enforced in code):** the model can only use the tools above, and none of them deletes anything. Deleting is something only you can do, from the web app (chats and clips), and it always asks first. Paths on D: and F: are refused. Folders outside the project can't be opened.
 
 ## Settings ([config.yaml](config.yaml))
 

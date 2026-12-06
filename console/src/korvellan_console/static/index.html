@@ -37,7 +37,7 @@
     </div>
 
     <button class="sb-new" id="new-chat" title="New chat">
-      <svg class="i"><use href="#i-square-pen"/></svg><span class="lbl">New chat</span><kbd data-kbd="new"></kbd>
+      <svg class="i"><use href="#i-square-pen"/></svg><span class="lbl">New chat</span>
     </button>
 
     <nav class="nav" aria-label="Pages">
@@ -54,7 +54,6 @@
         <span class="sr-only">Search chats</span>
         <svg class="i i-sm"><use href="#i-search"/></svg>
         <input class="input" id="h-search" type="search" placeholder="Search chats" autocomplete="off">
-        <kbd data-kbd="search"></kbd>
       </label>
       <div class="history" id="history" role="list"></div>
     </section>
@@ -125,9 +124,12 @@
         </div>
         <div class="banner" id="offline-banner" hidden></div>
         <form class="composer" id="composer">
+          <div class="attachments" id="attachments" hidden></div>
           <label class="sr-only" for="input">Message</label>
           <textarea id="input" rows="1" placeholder="Ask about leads, research a business, log outreach…" autocomplete="off"></textarea>
           <div class="composer-bar">
+            <button type="button" class="icon-btn attach-btn" id="attach-btn" aria-label="Attach images" title="Attach images (or paste / drop them)"><svg class="i"><use href="#i-image-plus"/></svg></button>
+            <input type="file" id="file-input" accept="image/*" multiple hidden>
             <button type="button" class="model-btn" id="model-btn" aria-haspopup="listbox" title="Model for this chat">
               <svg class="i i-sm"><use href="#i-cpu"/></svg><span class="name" id="model-name">…</span><span class="dot" id="model-dot" hidden></span><svg class="i i-sm"><use href="#i-chevron-down"/></svg>
             </button>
