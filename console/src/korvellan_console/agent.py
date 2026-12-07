@@ -81,6 +81,61 @@ def _parse_call(call: dict) -> tuple[str, dict]:
     return fn.get("name", ""), args
 
 
+KEEP_FULL_QUESTIONS = 2    # tool results (web pages, lead lists) from the last N questions are sent whole
+TRIMMED_CHARS = 400        # older tool results are cut to this much
+IMAGE_TOKENS = 1500        # rough cost of one attached image
+
+
+def _tokens(m: dict) -> int:
+    """Rough token count (about 3 characters per token for web text, so it errs on the high side)."""
+    n = len(m.get("content") or "") // 3 + IMAGE_TOKENS * len(m.get("image_files") or [])
+    if m.get("tool_calls"):
+        n += len(json.dumps(m["tool_calls"])) // 3
+    return n + 4
+
+
+def _trim(m: dict) -> dict:
+    text = m.get("content") or ""
+    if m["role"] != "tool" or len(text) <= TRIMMED_CHARS + 200:
+        return m
+    return {**m, "content": text[:TRIMMED_CHARS] + f"\n[... trimmed to save room: the full result "
+            f"({len(text):,} characters) was for an earlier question. Run the tool again if it's needed.]"}
+
+
+def fit_context(messages: list[dict], context_tokens: int) -> list[dict]:
+    """What to send so the chat fits the model's context. Ollama silently cuts the oldest part of
+    a prompt that's too long, system prompt included, which leaves the model confused (empty or
+    off-topic replies) and makes every reply reread the whole chat. So, in order, until it fits:
+      1. tool results from before the last KEEP_FULL_QUESTIONS questions are cut short (always);
+      2. tool results from every earlier question are cut short;
+      3. the oldest questions are left out, one at a time;
+      4. in the current question, tool results except the newest two are cut short.
+    Budget: 75% of the context, leaving room for the tool list and the reply."""
+    budget = int(context_tokens * 0.75)
+    users = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    if not users:
+        return messages
+    system, last = messages[:1], users[-1]
+
+    def build(start: int, trim_before: int) -> list[dict]:
+        return system + [_trim(m) if i < trim_before else m
+                         for i, m in enumerate(messages) if i >= start]
+
+    fits = lambda msgs: sum(map(_tokens, msgs)) <= budget
+    keep_from = users[-KEEP_FULL_QUESTIONS] if len(users) >= KEEP_FULL_QUESTIONS else 0
+    out = build(1, keep_from)
+    if fits(out):
+        return out
+    for start in users:                       # 2 and 3: trim everything earlier, then drop oldest
+        out = build(start, last)
+        if fits(out):
+            return out
+    tool_idx = [i for i in range(last, len(messages)) if messages[i]["role"] == "tool"]
+    newest = set(tool_idx[-2:])
+    return system + [_trim(m) if i in tool_idx and i not in newest else m
+                     for i, m in enumerate(messages) if i >= last]
+
+
 class Agent:
     def __init__(self, ctx: tools.Context, ask=None):
         self.ctx = ctx
@@ -160,12 +215,14 @@ class Agent:
             self.ctx.searches = 0
         self.ctx.cancel.reset()
 
-    def _for_model(self) -> list[dict]:
-        """The messages as Ollama wants them: attached images inlined as base64 ("images")."""
-        if not any("image_files" in m for m in self.messages):
-            return self.messages
+    def _for_model(self, context_tokens: int = 32768) -> list[dict]:
+        """The messages as Ollama wants them: trimmed to fit the context (see fit_context), with
+        attached images inlined as base64 ("images"). self.messages itself is never trimmed."""
+        messages = fit_context(self.messages, context_tokens)
+        if not any("image_files" in m for m in messages):
+            return messages
         out = []
-        for m in self.messages:
+        for m in messages:
             if "image_files" in m:
                 paths = [self.image_dir / f for f in m["image_files"]] if self.image_dir else []
                 m = {k: v for k, v in m.items() if k != "image_files"}
@@ -190,7 +247,8 @@ class Agent:
             if self.ctx.cancel.cancelled:
                 self._stopped(emit)
                 return
-            msg = llm.chat_stream(cfg, self._for_model(), tools.schemas_for(self.ctx),
+            msg = llm.chat_stream(cfg, self._for_model(int(cfg.get("context_tokens", 32768))),
+                                  tools.schemas_for(self.ctx),
                                   on_delta=lambda text: emit({"type": "delta", "text": text}),
                                   cancel=self.ctx.cancel)
             content = msg["content"].strip()
@@ -203,7 +261,12 @@ class Agent:
                 entry["tool_calls"] = calls
             self.messages.append(entry)
             if not calls:
-                emit({"type": "answer", "text": content or "(no answer)", "model": cfg["model"],
+                if not content:
+                    full = msg["stats"].get("prompt_tokens", 0) >= 0.9 * int(cfg.get("context_tokens", 32768))
+                    content = ("(No answer: this chat has filled the model's memory. Start a new chat, "
+                               "or raise llm.context_tokens in console/config.yaml.)" if full else
+                               "(The model sent back an empty reply. Press Regenerate to try again.)")
+                emit({"type": "answer", "text": content, "model": cfg["model"],
                       "stats": msg["stats"]})
                 return
             if content:

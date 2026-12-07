@@ -84,6 +84,25 @@
     - **Images:** it read the on-screen text in a clip frame exactly; fine detail is still so-so.
     - **Refusals:** it answers plainly where stock models hedge.
   - It appears in the model picker automatically. The default is still `qwen3.5:27b`.
+- **2026-12-06**: **Console context raised from 32K to 128K** (`llm.context_tokens: 131072` in `console/config.yaml`).
+  - **Measured on the R9700**, everything at 100% GPU:
+
+    | Model | 32K | 64K | 128K |
+    |---|---|---|---|
+    | Qwen4 35B | 23 GB | 23 GB | 24 GB |
+    | 27B | 18 GB | 20 GB | 25 GB |
+
+  - **Why raise it:** chats longer than the limit used to quietly lose their oldest part. Short chats aren't slower.
+  - **Only the console uses this setting.** Ollama's own default is only a fallback, and the console sends its size with every request. The clipper keeps its own 16K setting and splits transcripts into chunks.
+- **2026-12-06**: **Fix: "(no answer)" in long chats.**
+  - **Cause:** a research chat had read about 10 web pages, and they all stayed in its history. It reached the 32K limit (prompt 32,714 tokens).
+    - Ollama silently cuts the oldest part of a prompt that's too long, system prompt included. The model then sent back an empty reply.
+    - Every regenerate reread the whole chat, which is why it was slow.
+  - **Fix:** `agent.fit_context` decides what is sent; the saved chat is never changed.
+    - Tool results (pages, lead lists) from before the last 2 questions are cut to a 400-character excerpt with a note.
+    - If the chat still doesn't fit 75% of the context, older results are cut too, then the oldest questions are left out.
+  - An empty reply now says why ("chat is full" or "press Regenerate") instead of "(no answer)".
+  - **Tested on a copy of the real chat:** about 42K tokens is now sent as about 18K, and the same warranty question got a proper answer (17,700 prompt tokens). Synthetic 30-question and one-giant-question chats stay within budget at 32K and 128K.
 - **Seen in a clip frame:** the Hangover source has black bars baked in, so the blurred-background layout shrinks the picture to about a quarter of the screen. Cropping the bars before laying it out is an easy clipper fix (not done yet).
 
 ## Feedback so far

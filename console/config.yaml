@@ -4,7 +4,7 @@
 llm:
   base_url: http://127.0.0.1:11434   # Ollama (native API). Not "localhost": on Windows that tries IPv6 first and adds ~2 s to every call
   model: qwen3.5:27b                 # runs on the R9700
-  context_tokens: 32768              # room for web pages and lead lists
+  context_tokens: 131072             # 128K: long chats, web pages, transcripts. Measured on the R9700: qwen4 35B 24 GB, qwen3.5 27B 25 GB, both 100% GPU
   think: false                       # true = reasons before each step (slower, sometimes smarter)
   temperature: 0.4
   timeout_seconds: 600
