@@ -66,6 +66,24 @@
 - **2026-12-06**: **Abliterated 27B model** added: `huihui_ai/qwen3.5-abliterated:27b` (refusals removed; no retraining). Checked before downloading: Qwen's base model → huihui-ai (an established publisher of decensored models) → their own Ollama build. It's the same Q4_K_M size and the same tool and thinking setup as `qwen3.5:27b`, and Ollama verified the checksums. Tested in the console: same tool calls and same answers as the normal 27B, at 33 tok/s. It appears in the model picker automatically. The two 27Bs don't fit in the R9700 together, so switching reloads one.
 - **2026-12-06**: **Images in chat.** Attach up to 4 images per message (button, paste, drag and drop; camera or photos on a phone). They're shrunk in the browser, saved in `console/data/uploads/<chat>/`, and sent to the model as base64 only when it's asked (chats.db keeps just the file names). The picker marks models that can see images. Deleting a chat deletes its images. Tested with both 27Bs: description, a follow-up about the same image, and an image with no text; bad files and more than 4 images are refused. Vision is good on the overall picture but weak on detail: it misread who was pointing in a clip frame and called a small letterboxed strip a "tight close-up".
 - **2026-12-06**: **Delete clips** from the Clips page: one clip (removes its mp4 and .ass, and its entry in clips.json so a re-run doesn't render it again), or a whole video (output folder, plus optionally the downloaded original in `input/`). It asks first and is refused while the clipper works on that video. Playing clips are unloaded first, since Windows won't delete a file that's being streamed. Names are checked and paths are rebuilt server-side; path tricks get 404. Tested on scratch copies, not the real clips.
+- **2026-12-06**: **Firewall cleanup.** The web app is reachable only on the home network: there's no router port forward, the port 8800 rule allows the local subnet on Private networks, and login is required. Two leftover Windows "allow python.exe from anywhere on Public networks" rules (created by an earlier Allow popup; they applied to the NordLynx VPN adapter) were **disabled**, not deleted, with the user's OK. The user doesn't use NordVPN Meshnet (Blip has its own rules, untouched). Away-from-home access stays planned via Tailscale on the server, never an open port.
+- **2026-12-06**: **Qwen4 35B-A3B abliterated** added as `sc117/qwen4-abliterated:35b`, from SC117's `Qwen4-35B-A3B-abliterated-UD-GGUF`, UD-Q4_K_M tier.
+  - **Vetted before downloading:**
+    - The source is Unsloth's official Qwen4 GGUF. Only 78 of 912 tensors were changed; the rest are byte-identical.
+    - The vision file and the second shard have the same SHA-256 as Unsloth's official files.
+    - The publisher has 50 models since May 2026. This repo has about 777k downloads and an Apache-2.0 license.
+  - **Install:**
+    - Hugging Face serves this model in two shards, which Ollama can't pull. Both shards were downloaded and SHA-256-checked.
+    - They were merged with a small script (no llama.cpp install). All 912 merged tensors were checked byte-for-byte against the shards.
+    - The model was created with the official vision file, `RENDERER qwen4` / `PARSER qwen4`, and the official sampling settings.
+    - Ollama reports tools, vision and thinking.
+  - **Tested in the console:**
+    - **Speed:** 79 tok/s, versus about 33 for the 27Bs. It's a mixture-of-experts model with only 3B parameters active per token.
+    - **Memory:** 23 GB, 100% on the R9700 at 32K context.
+    - **Tool use:** the follow-up question was answered correctly in 4.5 s.
+    - **Images:** it read the on-screen text in a clip frame exactly; fine detail is still so-so.
+    - **Refusals:** it answers plainly where stock models hedge.
+  - It appears in the model picker automatically. The default is still `qwen3.5:27b`.
 - **Seen in a clip frame:** the Hangover source has black bars baked in, so the blurred-background layout shrinks the picture to about a quarter of the screen. Cropping the bars before laying it out is an easy clipper fix (not done yet).
 
 ## Feedback so far
@@ -73,7 +91,7 @@
 - No caption censoring for now (user's call).
 
 ## Next
-1. Wake-on-LAN test once the server is running. The workstation stays on Wi-Fi for the internet and is cabled to the server over Ethernet; the links show "disconnected" only because the server is off. Both Ethernet MACs are in `console/config.local.yaml`. Test waking from sleep and from shutdown (that decides whether Fast Startup goes off). The server needs to reach Ollama on the workstation over that cable: work out the addressing (if it's a direct cable, both ends need static IPs), and NordVPN's "Invisibility on LAN" (already turned off, 2026-12-05).
+1. Wake-on-LAN test once the server is running. The workstation stays on Wi-Fi for the internet and is cabled to the server over Ethernet; the links show "disconnected" only because the server is off. Both Ethernet MACs are in `console/config.local.yaml`. Test waking from sleep and from shutdown (that decides whether Fast Startup goes off). The server needs to reach Ollama on the workstation over that cable, and NordVPN's "Invisibility on LAN" is already off (2026-12-05). **Network plan (2026-12-06):** TrueNAS has no Wi-Fi and the server has one Ethernet port, so a long Cat6 cable runs from the XB7 to a 5-port gigabit switch at the server, and the server and workstation both plug into the switch. Everything is then on the home LAN: no static IPs on a direct cable, and the server gets a DHCP reservation on the XB7. TrueNAS Community Edition 25.10 "Goldeye" can be installed before the cable arrives.
 2. Workstation worker for clip jobs (in the background, so a chat isn't tied up while it runs; the Clips page already shows progress and previews), then deploy to TrueNAS (login is done).
 3. SearXNG on the TrueNAS server → set `search.backend: searxng` in `console/config.yaml`.
 4. Clipper: re-run on new source material for user review (old test clips deleted 2026-11-30).
